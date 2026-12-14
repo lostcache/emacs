@@ -1,0 +1,630 @@
+;;; init.el --- Emacs configuration with Evil, LSP, completion, diagnostics & formatting -*- lexical-binding: t; -*-
+
+;;; Custom file (keep init.el clean)
+(setq custom-file (expand-file-name "custom.el" user-emacs-directory))
+(when (file-exists-p custom-file)
+  (load custom-file 'noerror 'nomessage))
+
+;;; Performance (faster LSP / JSON-RPC I/O)
+(setq read-process-output-max (* 1024 1024))
+
+;;; Package management (built-in package.el + use-package)
+(require 'package)
+(setq package-archives
+      '(("gnu"    . "https://elpa.gnu.org/packages/")
+        ("nongnu" . "https://elpa.nongnu.org/nongnu/")
+        ("melpa"  . "https://melpa.org/packages/")))
+
+(package-initialize)
+(unless package-archive-contents
+  (package-refresh-contents))
+
+(require 'use-package)
+(setq use-package-always-ensure t)
+
+;;; Theme & UI
+;; Make the mode-line and current line number transparent (no background fill or border box)
+(setq modus-themes-common-palette-overrides
+      '((bg-mode-line-active unspecified)
+        (bg-mode-line-inactive unspecified)
+        (border-mode-line-active unspecified)
+        (border-mode-line-inactive unspecified)
+        (bg-line-number-active unspecified)))
+
+(load-theme 'modus-vivendi t)
+
+(dolist (face '(mode-line mode-line-active mode-line-inactive))
+  (set-face-attribute face nil :background 'unspecified :box nil :inverse-video nil))
+(set-face-attribute 'line-number-current-line nil :background 'unspecified)
+
+(setq ring-bell-function 'ignore
+      use-short-answers t
+      scroll-margin 4
+      scroll-conservatively 101)
+
+;; Relative line numbers in programming/text modes (handy for Evil motions like 5j/10k)
+(setq display-line-numbers-type 'relative)
+(add-hook 'prog-mode-hook #'display-line-numbers-mode)
+(add-hook 'text-mode-hook #'display-line-numbers-mode)
+
+(column-number-mode 1)
+(show-paren-mode 1)
+
+;; Show date and time on the mode-line (e.g., "Sun 13 Dec 22:34")
+(setq display-time-format "%a %-d %b %H:%M"
+      display-time-default-load-average nil
+      display-time-mail-string "")
+(display-time-mode 1)
+
+;;; Sensible built-in defaults
+(electric-pair-mode 1)
+(global-auto-revert-mode 1)
+(setq recentf-auto-cleanup 'never)
+(recentf-mode 1)
+(save-place-mode 1)
+(savehist-mode 1)
+
+;; Which-key popup menu to discover & learn keybindings
+(use-package which-key
+  :ensure nil
+  :custom
+  (which-key-idle-delay 0.4)
+  (which-key-idle-secondary-delay 0.05)
+  (which-key-show-early-on-C-h t)
+  (which-key-sort-order 'which-key-key-order-alpha)
+  (which-key-separator " → ")
+  (which-key-prefix-prefix "+")
+  (which-key-add-column-padding 2)
+  (which-key-max-description-length 36)
+  :config
+  (which-key-mode 1))
+
+;; Keep backup and auto-save files out of working directories
+(let ((backup-dir (expand-file-name "backups/" user-emacs-directory))
+      (autosave-dir (expand-file-name "auto-saves/" user-emacs-directory)))
+  (make-directory backup-dir t)
+  (make-directory autosave-dir t)
+  (setq backup-directory-alist `(("." . ,backup-dir))
+        auto-save-file-name-transforms `((".*" ,autosave-dir t))
+        create-lockfiles nil))
+
+(setq-default indent-tabs-mode nil
+              tab-width 4)
+
+;;; Evil mode (Vim keybindings & Space leader)
+(use-package evil
+  :init
+  (setq evil-want-integration t
+        evil-want-keybinding nil
+        evil-want-C-u-scroll t
+        evil-want-Y-yank-to-eol t
+        evil-undo-system 'undo-redo
+        evil-search-module 'evil-search
+        evil-respect-visual-line-mode t)
+  :config
+  (evil-mode 1)
+  (evil-set-leader '(normal visual motion) (kbd "SPC"))
+
+  ;; Allow C-g to exit insert state just like ESC
+  (define-key evil-insert-state-map (kbd "C-g") #'evil-normal-state)
+
+  ;; Use visual lines for j/k when lines wrap
+  (evil-global-set-key 'motion "j" #'evil-next-visual-line)
+  (evil-global-set-key 'motion "k" #'evil-previous-visual-line)
+
+  ;; Make C-o / C-i jump history track LSP / xref / consult jumps
+  (dolist (fn '(xref-find-definitions
+                xref-find-references
+                eglot-find-declaration
+                eglot-find-implementation
+                eglot-find-typeDefinition
+                consult-line
+                consult-imenu
+                consult-imenu-multi
+                consult-ripgrep
+                consult-flymake
+                consult-goto-line))
+    (evil-add-command-properties fn :jump t))
+
+  ;; Core leader navigation bindings (Doom / Telescope style)
+  (evil-define-key 'normal 'global
+    (kbd "<leader> SPC") #'my/telescope-find-files
+    (kbd "<leader> ,")   #'consult-project-buffer
+    (kbd "<leader> /")   #'consult-ripgrep
+    (kbd "<leader> .")   #'find-file
+    (kbd "<leader> f f") #'my/telescope-find-files
+    (kbd "<leader> f r") #'consult-recent-file
+    (kbd "<leader> f F") #'my/telescope-find-files-in-dir
+    (kbd "<leader> b b") #'consult-buffer
+    (kbd "<leader> b p") #'consult-project-buffer
+    (kbd "<leader> b k") #'kill-current-buffer
+    (kbd "<leader> p p") #'project-switch-project
+    (kbd "<leader> p f") #'my/telescope-find-files
+    (kbd "<leader> p g") #'consult-ripgrep
+    (kbd "<leader> p b") #'consult-project-buffer
+    (kbd "<leader> s s") #'consult-line
+    (kbd "<leader> s g") #'consult-ripgrep
+    (kbd "<leader> s i") #'consult-imenu
+    (kbd "<leader> s I") #'consult-imenu-multi
+    (kbd "<leader> s d") #'consult-flymake
+    (kbd "<leader> s y") #'consult-yank-pop
+    (kbd "<leader> x x") #'my/trouble-diagnostics
+    (kbd "<leader> x X") #'my/trouble-project-diagnostics
+    (kbd "<leader> x d") #'consult-flymake
+    (kbd "<leader> x s") #'my/trouble-symbols
+    (kbd "<leader> x S") #'consult-eglot-symbols
+    (kbd "<leader> c l") #'eglot
+    (kbd "<leader> c f") #'my/lsp-format)
+
+  (which-key-add-key-based-replacements
+    "SPC SPC" "find files"
+    "SPC ,"   "project buffers"
+    "SPC /"   "live ripgrep"
+    "SPC ."   "browse dir/file"
+    "SPC d"   "buffer diagnostics"
+    "SPC D"   "project diagnostics"
+    "SPC b"   "buffer"
+    "SPC b b" "switch buffer"
+    "SPC b p" "project buffer"
+    "SPC b k" "kill buffer"
+    "SPC c"   "code/lsp"
+    "SPC c a" "code actions"
+    "SPC c f" "format"
+    "SPC c i" "inlay hints"
+    "SPC c l" "start lsp"
+    "SPC c o" "organize imports"
+    "SPC c q" "shutdown lsp"
+    "SPC c r" "rename symbol"
+    "SPC c R" "reconnect lsp"
+    "SPC c s" "workspace symbols"
+    "SPC f"   "file"
+    "SPC f f" "find files"
+    "SPC f F" "find files in dir"
+    "SPC f r" "recent files"
+    "SPC p"   "project"
+    "SPC p b" "project buffers"
+    "SPC p f" "project files"
+    "SPC p g" "project ripgrep"
+    "SPC p p" "switch project"
+    "SPC s"   "search"
+    "SPC s d" "fuzzy diagnostics"
+    "SPC s g" "live ripgrep"
+    "SPC s i" "buffer symbols"
+    "SPC s I" "all-buffer symbols"
+    "SPC s s" "search lines"
+    "SPC s y" "yank ring"
+    "SPC t"   "terminal"
+    "SPC t h" "shell history"
+    "SPC t l" "list terminals"
+    "SPC t n" "new project term"
+    "SPC t o" "terminal split"
+    "SPC t p" "project terminal"
+    "SPC t P" "project terminals"
+    "SPC t t" "open terminal"
+    "SPC x"   "trouble/symbols"
+    "SPC x d" "fuzzy diagnostics"
+    "SPC x s" "symbols outline"
+    "SPC x S" "workspace symbols"
+    "SPC x x" "buffer diagnostics"
+    "SPC x X" "project diagnostics"))
+
+;; Evil keybindings across built-in & third-party modes (dired, help, xref, eglot, flymake, corfu, etc.)
+(use-package evil-collection
+  :after evil
+  :init
+  ;; Enable Vim-friendly Corfu navigation (C-n/C-p, C-j/C-k, TAB/S-TAB, smart RET, ESC exits)
+  (setq evil-collection-corfu-key-themes '(default tab-n-go magic-return))
+  :config
+  (evil-collection-init))
+
+;; Map "jk" in insert state to return to normal state (works in Ghostel too)
+(use-package evil-escape
+  :after evil
+  :init
+  (setq evil-escape-key-sequence "jk"
+        evil-escape-delay 0.15
+        evil-escape-excluded-states '(normal visual multiedit emacs motion))
+  :config
+  (evil-escape-mode 1))
+
+;;; Fuzzy Finder & Minibuffer (Vertico + Orderless + Marginalia + Consult + Embark)
+(use-package vertico
+  :init
+  (setq vertico-count 15
+        vertico-cycle t
+        vertico-resize nil)
+  :config
+  (vertico-mode 1)
+  (define-key vertico-map (kbd "C-j") #'vertico-next)
+  (define-key vertico-map (kbd "C-k") #'vertico-previous)
+  (define-key vertico-map (kbd "C-n") #'vertico-next)
+  (define-key vertico-map (kbd "C-p") #'vertico-previous)
+  (define-key vertico-map (kbd "C-d") #'vertico-scroll-up)
+  (define-key vertico-map (kbd "C-u") #'vertico-scroll-down)
+  (define-key vertico-map (kbd "M-RET") #'vertico-exit-input))
+
+;; Doom-style directory navigation in Vertico (DEL deletes a whole path segment)
+(use-package vertico-directory
+  :after vertico
+  :ensure nil
+  :bind (:map vertico-map
+              ("RET"   . vertico-directory-enter)
+              ("DEL"   . vertico-directory-delete-char)
+              ("M-DEL" . vertico-directory-delete-word))
+  :hook (rfn-eshadow-update-overlay . vertico-directory-tidy))
+
+(use-package marginalia
+  :after vertico
+  :config
+  (marginalia-mode 1))
+
+(use-package consult
+  :after vertico
+  :init
+  ;; Use Consult live-preview fuzzy picker for xref (LSP references / multi-definitions)
+  (setq xref-show-xrefs-function #'consult-xref
+        xref-show-definitions-function #'consult-xref)
+  :config
+  (setq consult-narrow-key "<"
+        consult-preview-key 'any))
+
+(defun my/telescope-find-files (&optional dir)
+  "Telescope-style recursive fuzzy file finder with live preview.
+Searches all nested subdirectories from the project root (if inside a project)
+or `default-directory', respecting `.gitignore' via ripgrep.
+With prefix arg (C-u), prompts for the directory to search."
+  (interactive
+   (list (when current-prefix-arg
+           (read-directory-name "Find files in directory: "))))
+  (require 'consult)
+  (let* ((root (file-name-as-directory
+                (expand-file-name
+                 (or dir
+                     (when-let* ((proj (project-current nil)))
+                       (project-root proj))
+                     default-directory))))
+         (default-directory root)
+         (files (if (executable-find "rg")
+                    (with-temp-buffer
+                      (call-process "rg" nil t nil
+                                    "--files" "--color=never" "--hidden"
+                                    "--glob" "!.git")
+                      (split-string (buffer-string) "\n" t))
+                  (mapcar (lambda (f) (file-relative-name f root))
+                          (directory-files-recursively root "")))))
+    (unless files
+      (user-error "No files found under %s" (abbreviate-file-name root)))
+    (consult--read
+     files
+     :prompt (format "Find files (%s): " (abbreviate-file-name root))
+     :sort nil
+     :require-match t
+     :category 'file
+     :state (consult--file-state)
+     :history 'file-name-history)))
+
+(defun my/telescope-find-files-in-dir (dir)
+  "Prompt for DIR and recursively fuzzy-find all nested files inside it."
+  (interactive "DFind files in directory: ")
+  (my/telescope-find-files dir))
+
+(use-package embark
+  :bind (("C-." . embark-act)
+         :map vertico-map
+         ("C-q" . embark-export)
+         ("C-." . embark-act)))
+
+(use-package embark-consult
+  :after (embark consult)
+  :hook (embark-collect-mode . consult-preview-at-point-mode))
+
+;;; Completion (Orderless + Corfu + Cape + Yasnippet)
+(use-package orderless
+  :init
+  (setq orderless-matching-styles '(orderless-literal orderless-regexp orderless-flex)
+        completion-styles '(orderless basic)
+        completion-category-defaults nil
+        completion-category-overrides
+        '((file (styles orderless basic partial-completion))
+          (eglot (styles orderless))
+          (eglot-capf (styles orderless)))))
+
+(use-package corfu
+  :after evil-collection
+  :init
+  (setq corfu-auto t
+        corfu-auto-delay 0.15
+        corfu-auto-prefix 2
+        corfu-cycle t
+        corfu-preselect 'prompt
+        corfu-quit-no-match 'separator
+        corfu-popupinfo-delay '(0.3 . 0.15))
+  :config
+  (global-corfu-mode 1)
+  (corfu-popupinfo-mode 1)
+  (corfu-history-mode 1)
+
+  ;; Vim insert-mode completion ergonomics (C-y accept, C-e cancel)
+  (evil-define-key 'insert corfu-map
+    (kbd "C-y") #'corfu-insert
+    (kbd "C-e") #'corfu-quit)
+
+  ;; Always dismiss Corfu popup when exiting Evil insert state
+  (add-hook 'evil-insert-state-exit-hook
+            (lambda ()
+              (when (bound-and-true-p corfu--candidates)
+                (corfu-quit)))))
+
+;; Make Corfu popups work in terminal Emacs (emacs -nw) as well
+(use-package corfu-terminal
+  :after corfu
+  :config
+  (unless (display-graphic-p)
+    (corfu-terminal-mode 1)))
+
+(use-package cape
+  :init
+  (add-hook 'completion-at-point-functions #'cape-file)
+  (add-hook 'completion-at-point-functions #'cape-dabbrev))
+
+;; Enables LSP completion snippet expansion in Eglot
+(use-package yasnippet
+  :hook (prog-mode . yas-minor-mode))
+
+;;; Tree-sitter & Language Modes
+(use-package rust-mode
+  :mode "\\.rs\\'")
+
+(use-package treesit-auto
+  :custom
+  (treesit-auto-install 'prompt)
+  :config
+  (treesit-auto-add-to-auto-mode-alist 'all)
+  (global-treesit-auto-mode 1))
+
+;;; Diagnostics (built-in Flymake) & Hover Docs (Eldoc + Eldoc-box)
+(use-package eldoc
+  :ensure nil
+  :custom
+  (eldoc-echo-area-use-multiline-p nil)
+  (eldoc-documentation-strategy #'eldoc-documentation-compose-eagerly))
+
+(use-package eldoc-box
+  :commands (eldoc-box-help-at-point))
+
+(defun my/lsp-hover ()
+  "Show LSP hover docs in a floating popup (GUI) or doc buffer (terminal)."
+  (interactive)
+  (if (and (display-graphic-p) (fboundp 'eldoc-box-help-at-point))
+      (eldoc-box-help-at-point)
+    (eldoc-doc-buffer)))
+
+(defun my/trouble--toggle-diagnostics (project-p)
+  "Toggle a Trouble-style bottom diagnostics drawer.
+When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostics."
+  (require 'flymake)
+  (let ((buf-win (seq-find
+                  (lambda (w)
+                    (string-prefix-p "*Flymake diagnostics"
+                                     (buffer-name (window-buffer w))))
+                  (window-list))))
+    (if buf-win
+        (delete-window buf-win)
+      (if project-p
+          (flymake-show-project-diagnostics)
+        (flymake-show-buffer-diagnostics))
+      (when-let* ((w (seq-find
+                      (lambda (win)
+                        (string-prefix-p "*Flymake diagnostics"
+                                         (buffer-name (window-buffer win))))
+                      (window-list))))
+        (select-window w)))))
+
+(defun my/trouble-diagnostics ()
+  "Toggle Trouble-style diagnostics drawer for the current buffer."
+  (interactive)
+  (my/trouble--toggle-diagnostics nil))
+
+(defun my/trouble-project-diagnostics ()
+  "Toggle Trouble-style diagnostics drawer for the current project."
+  (interactive)
+  (my/trouble--toggle-diagnostics t))
+
+(use-package flymake
+  :ensure nil
+  :hook (prog-mode . flymake-mode)
+  :custom
+  (flymake-show-diagnostics-at-end-of-line 'short)
+  (flymake-fringe-indicator-position 'left-fringe)
+  (flymake-no-changes-timeout 0.5)
+  :config
+  ;; Display Flymake diagnostics in a Trouble-style bottom drawer
+  (add-to-list 'display-buffer-alist
+               '("\\*Flymake diagnostics"
+                 (display-buffer-in-side-window)
+                 (side . bottom)
+                 (slot . 0)
+                 (window-height . 0.25)
+                 (window-parameters . ((no-delete-other-windows . t)))))
+
+  (add-hook 'flymake-mode-hook #'evil-normalize-keymaps)
+  (evil-define-key 'normal flymake-mode-map
+    (kbd "]d") #'flymake-goto-next-error
+    (kbd "[d") #'flymake-goto-prev-error
+    (kbd "gl") #'my/trouble-diagnostics
+    (kbd "<leader> d") #'my/trouble-diagnostics
+    (kbd "<leader> D") #'my/trouble-project-diagnostics)
+
+  ;; Evil navigation inside the Trouble diagnostics drawer
+  (defun my/setup-flymake-evil-keys (&rest _)
+    (dolist (map (list flymake-diagnostics-buffer-mode-map
+                       flymake-project-diagnostics-mode-map))
+      (evil-define-key* 'normal map
+        (kbd "RET") #'flymake-goto-diagnostic
+        (kbd "o")   #'flymake-show-diagnostic
+        (kbd "TAB") #'flymake-show-diagnostic
+        (kbd "<tab>") #'flymake-show-diagnostic
+        (kbd "q")   #'quit-window)))
+  (my/setup-flymake-evil-keys)
+  (advice-add 'evil-collection-flymake-setup :after #'my/setup-flymake-evil-keys))
+
+;;; Symbols Outline Sidebar & LSP Workspace Symbols (Trouble-style)
+(use-package symbols-outline
+  :commands (symbols-outline-show symbols-outline-follow-mode)
+  :init
+  (setq symbols-outline-window-position 'right
+        symbols-outline-window-width 32
+        symbols-outline-no-other-window nil)
+  :config
+  (setq symbols-outline-fetch-fn #'symbols-outline-lsp-fetch)
+  (symbols-outline-follow-mode 1)
+  (evil-set-initial-state 'symbols-outline-mode 'normal)
+  (evil-define-key 'normal symbols-outline-mode-map
+    (kbd "j")   #'symbols-outline-next
+    (kbd "k")   #'symbols-outline-prev
+    (kbd "gj")  #'symbols-outline-next-same-level
+    (kbd "gk")  #'symbols-outline-prev-same-level
+    (kbd "h")   #'symbols-outline-move-depth-up
+    (kbd "l")   #'symbols-outline-move-depth-down
+    (kbd "gg")  #'symbols-outline-move-to-first
+    (kbd "G")   #'symbols-outline-move-to-last
+    (kbd "RET") #'symbols-outline-visit
+    (kbd "o")   #'symbols-outline-visit-and-quit
+    (kbd "TAB") #'symbols-outline-toggle-node
+    (kbd "za")  #'symbols-outline-toggle-node
+    (kbd "zM")  #'symbols-outline-cycle-visibility-globally
+    (kbd "zR")  #'symbols-outline-cycle-visibility-globally
+    (kbd "gr")  #'symbols-outline-refresh
+    (kbd "q")   #'quit-window))
+
+(defun my/trouble-symbols ()
+  "Toggle the Trouble-style Symbols Outline sidebar."
+  (interactive)
+  (let ((win (get-buffer-window "*Outline*" t)))
+    (if win
+        (delete-window win)
+      (symbols-outline-show)
+      (when-let* ((w (get-buffer-window "*Outline*" t)))
+        (select-window w)))))
+
+(use-package consult-eglot
+  :after (consult eglot)
+  :commands (consult-eglot-symbols))
+
+;;; Formatting (async format-on-save via Apheleia + Eglot fallback)
+(use-package apheleia
+  :config
+  (apheleia-global-mode 1))
+
+(defun my/lsp-format ()
+  "Format active region or buffer using Eglot when available, else Apheleia."
+  (interactive)
+  (cond
+   ((and (bound-and-true-p eglot--managed-mode)
+         (use-region-p)
+         (eglot-server-capable :documentRangeFormattingProvider))
+    (eglot-format (region-beginning) (region-end)))
+   ((and (bound-and-true-p eglot--managed-mode)
+         (eglot-server-capable :documentFormattingProvider))
+    (eglot-format-buffer))
+   ((fboundp 'apheleia-format-buffer)
+    (call-interactively #'apheleia-format-buffer))
+   (t
+    (indent-region (point-min) (point-max)))))
+
+;;; Xref (prefer ripgrep when installed)
+(use-package xref
+  :ensure nil
+  :config
+  (when (executable-find "rg")
+    (setq xref-search-program 'ripgrep)))
+
+;;; LSP (built-in Eglot)
+(defun my/setup-eglot-evil-keys ()
+  "Bind Neovim/Evil-friendly LSP keys in `eglot-mode-map'."
+  (evil-define-key 'normal eglot-mode-map
+    (kbd "gd") #'xref-find-definitions
+    (kbd "gD") #'eglot-find-declaration
+    (kbd "gr") #'xref-find-references
+    (kbd "gi") #'eglot-find-implementation
+    (kbd "gt") #'eglot-find-typeDefinition
+    (kbd "K")  #'my/lsp-hover
+    (kbd "<leader> c a") #'eglot-code-actions
+    (kbd "<leader> c r") #'eglot-rename
+    (kbd "<leader> c f") #'my/lsp-format
+    (kbd "<leader> c o") #'eglot-code-action-organize-imports
+    (kbd "<leader> c i") #'eglot-inlay-hints-mode
+    (kbd "<leader> c s") #'consult-eglot-symbols
+    (kbd "<leader> c R") #'eglot-reconnect
+    (kbd "<leader> c q") #'eglot-shutdown)
+  (evil-define-key 'visual eglot-mode-map
+    (kbd "<leader> c a") #'eglot-code-actions
+    (kbd "<leader> c f") #'my/lsp-format))
+
+(use-package eglot
+  :ensure nil
+  :hook ((c-mode          . eglot-ensure)
+         (c-ts-mode       . eglot-ensure)
+         (c++-mode        . eglot-ensure)
+         (c++-ts-mode     . eglot-ensure)
+         (rust-mode       . eglot-ensure)
+         (rust-ts-mode    . eglot-ensure)
+         (python-mode     . eglot-ensure)
+         (python-ts-mode  . eglot-ensure)
+         (go-ts-mode      . eglot-ensure)
+         (js-mode         . eglot-ensure)
+         (js-ts-mode      . eglot-ensure)
+         (typescript-ts-mode . eglot-ensure)
+         (tsx-ts-mode     . eglot-ensure)
+         (sh-mode         . eglot-ensure)
+         (bash-ts-mode    . eglot-ensure)
+         (css-mode        . eglot-ensure)
+         (css-ts-mode     . eglot-ensure)
+         (json-ts-mode    . eglot-ensure)
+         (yaml-ts-mode    . eglot-ensure))
+  :custom
+  (eglot-autoshutdown t)
+  (eglot-sync-connect nil)
+  (eglot-extend-to-xref t)
+  (eglot-events-buffer-config '(:size 0 :format full))
+  :config
+  ;; Keep Eglot completions fresh with Corfu + Orderless
+  (advice-add 'eglot-completion-at-point :around #'cape-wrap-buster)
+
+  ;; Apply Evil LSP bindings after evil-collection-eglot so our overrides win
+  (my/setup-eglot-evil-keys)
+  (with-eval-after-load 'evil-collection-eglot
+    (my/setup-eglot-evil-keys)))
+
+;;; Terminal (Ghostel — powered by libghostty-vt + Evil + Consult)
+(use-package ghostel
+  :commands (ghostel ghostel-project ghostel-project-new ghostel-other-window)
+  :init
+  (setq ghostel-module-directory (expand-file-name "ghostel/" user-emacs-directory)
+        ghostel-module-auto-install 'download)
+  (evil-define-key 'normal 'global
+    (kbd "<leader> t t") #'ghostel
+    (kbd "<leader> t o") #'ghostel-other-window
+    (kbd "<leader> t p") #'ghostel-project
+    (kbd "<leader> t n") #'ghostel-project-new
+    (kbd "<leader> t l") #'consult-ghostel
+    (kbd "<leader> t P") #'consult-ghostel-project
+    (kbd "<leader> t h") #'consult-ghostel-history)
+  (with-eval-after-load 'project
+    (add-to-list 'project-switch-commands '(ghostel-project "Ghostel") t)))
+
+(use-package evil-ghostel
+  :after (ghostel evil)
+  :hook (ghostel-mode . evil-ghostel-mode)
+  :custom
+  (evil-ghostel-initial-state 'insert)
+  (evil-ghostel-escape 'auto))
+
+(use-package consult-ghostel
+  :after (ghostel consult)
+  :demand t
+  :config
+  (consult-ghostel-mode 1)
+  (define-key ghostel-semi-char-mode-map (kbd "C-c h") #'consult-ghostel-history))
+
+;;; init.el ends here

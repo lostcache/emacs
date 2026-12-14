@@ -1,0 +1,29 @@
+# Installed packages & native compiled caches
+elpa/
+eln-cache/
+ghostel/
+tree-sitter/
+*.elc
+*.eln
+
+# Backups, auto-saves & lockfiles
+auto-save-list/
+auto-saves/
+backups/
+*~
+\#*#
+.\#*
+
+# Runtime state & history
+custom.el
+history
+places
+recentf
+projects
+bookmarks
+tramp
+transient/
+url/
+eshell/
+network-security.data
+snippets/
