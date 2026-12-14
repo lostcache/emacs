@@ -167,6 +167,13 @@
   (evil-global-set-key 'motion "j" #'evil-next-visual-line)
   (evil-global-set-key 'motion "k" #'evil-previous-visual-line)
 
+  ;; Switch window focus with Ctrl + hjkl (Normal & Motion states; leaves Insert/Vertico/Corfu untouched)
+  (evil-define-key '(normal motion) 'global
+    (kbd "C-h") #'evil-window-left
+    (kbd "C-j") #'evil-window-down
+    (kbd "C-k") #'evil-window-up
+    (kbd "C-l") #'evil-window-right)
+
   ;; Make C-o / C-i jump history track LSP / xref / consult jumps
   (dolist (fn '(xref-find-definitions
                 xref-find-references
