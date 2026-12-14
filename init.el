@@ -56,6 +56,49 @@
       display-time-mail-string "")
 (display-time-mode 1)
 
+;; Status bar (Neovim/lualine-style left & right aligned mode-line via doom-modeline)
+(use-package nerd-icons
+  :custom
+  (nerd-icons-font-family "JetBrainsMono Nerd Font"))
+
+(use-package doom-modeline
+  :after nerd-icons
+  :custom
+  (doom-modeline-height 25)
+  (doom-modeline-bar-width 3)
+  (doom-modeline-window-width-limit 60)
+  (doom-modeline-icon t)
+  (doom-modeline-major-mode-icon t)
+  (doom-modeline-major-mode-color-icon t)
+  (doom-modeline-buffer-file-name-style 'auto)
+  (doom-modeline-buffer-encoding t)
+  (doom-modeline-column-zero-based nil)
+  (doom-modeline-minor-modes nil)
+  (doom-modeline-modal t)
+  (doom-modeline-modal-icon nil)
+  (doom-modeline-lsp t)
+  (doom-modeline-time t)
+  (doom-modeline-time-icon t)
+  (doom-modeline-time-analogue-clock nil)
+  :config
+  ;; Neovim/lualine alignment:
+  ;;   Left:  mode, git branch, file/modified, diagnostics, search/selection
+  ;;   Right: LSP, encoding, major mode, line:col + percent, date/time
+  (doom-modeline-def-modeline 'main
+    '(eldoc bar window-state modals vcs buffer-info remote-host matches selection-info check)
+    '(compilation misc-info debug repl lsp process buffer-encoding major-mode buffer-position time))
+
+  ;; Distinct bold Evil state colors that stand out cleanly on modus-vivendi
+  (set-face-attribute 'doom-modeline-evil-normal-state   nil :foreground "#2fafff" :weight 'bold)
+  (set-face-attribute 'doom-modeline-evil-insert-state   nil :foreground "#44bc44" :weight 'bold)
+  (set-face-attribute 'doom-modeline-evil-visual-state   nil :foreground "#fec43f" :weight 'bold)
+  (set-face-attribute 'doom-modeline-evil-replace-state  nil :foreground "#ff5f59" :weight 'bold)
+  (set-face-attribute 'doom-modeline-evil-motion-state   nil :foreground "#6ae4b9" :weight 'bold)
+  (set-face-attribute 'doom-modeline-evil-operator-state nil :foreground "#fec43f" :weight 'bold)
+  (set-face-attribute 'doom-modeline-evil-emacs-state    nil :foreground "#feacd0" :weight 'bold)
+
+  (doom-modeline-mode 1))
+
 ;;; Sensible built-in defaults
 (electric-pair-mode 1)
 (global-auto-revert-mode 1)
@@ -102,6 +145,18 @@
         evil-search-module 'evil-search
         evil-respect-visual-line-mode t)
   :config
+  ;; Neovim/lualine-style Evil mode labels in doom-modeline
+  (setq evil-normal-state-tag       "NORMAL"
+        evil-insert-state-tag       "INSERT"
+        evil-visual-char-tag        "VISUAL"
+        evil-visual-line-tag        "V-LINE"
+        evil-visual-block-tag       "V-BLOCK"
+        evil-visual-screen-line-tag "V-LINE"
+        evil-replace-state-tag      "REPLACE"
+        evil-motion-state-tag       "MOTION"
+        evil-operator-state-tag     "OP-PEND"
+        evil-emacs-state-tag        "EMACS")
+
   (evil-mode 1)
   (evil-set-leader '(normal visual motion) (kbd "SPC"))
 
