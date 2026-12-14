@@ -16,6 +16,7 @@ backups/
 
 # Runtime state & history
 custom.el
+desktop/
 history
 places
 recentf

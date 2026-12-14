@@ -215,6 +215,10 @@
     (kbd "<leader> x d") #'consult-flymake
     (kbd "<leader> x s") #'my/trouble-symbols
     (kbd "<leader> x S") #'consult-eglot-symbols
+    (kbd "<leader> q s") #'desktop-save-in-desktop-dir
+    (kbd "<leader> q l") #'desktop-read
+    (kbd "<leader> q c") #'desktop-clear
+    (kbd "<leader> q q") #'save-buffers-kill-terminal
     (kbd "<leader> c l") #'eglot
     (kbd "<leader> c f") #'my/lsp-format)
 
@@ -248,6 +252,11 @@
     "SPC p f" "project files"
     "SPC p g" "project ripgrep"
     "SPC p p" "switch project"
+    "SPC q"   "session/quit"
+    "SPC q c" "clear session"
+    "SPC q l" "load session"
+    "SPC q q" "quit emacs"
+    "SPC q s" "save session"
     "SPC s"   "search"
     "SPC s d" "fuzzy diagnostics"
     "SPC s g" "live ripgrep"
@@ -688,5 +697,34 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
   :config
   (consult-ghostel-mode 1)
   (define-key ghostel-semi-char-mode-map (kbd "C-c h") #'consult-ghostel-history))
+
+;;; Session Persistence (built-in desktop.el + Ghostel terminal restore)
+(use-package desktop
+  :ensure nil
+  :init
+  (let ((desktop-dir (expand-file-name "desktop/" user-emacs-directory)))
+    (make-directory desktop-dir t)
+    (setq desktop-dirname desktop-dir
+          desktop-path (list desktop-dir)))
+  (setq desktop-save t
+        desktop-load-locked-desktop 'check-pid
+        desktop-auto-save-timeout 60
+        desktop-restore-eager 10
+        desktop-restore-frames t
+        desktop-restore-forces-onscreen nil
+        desktop-files-not-to-save "\\(\\`/[^/:]*:\\|(ftp)\\'\\)")
+  :config
+  ;; Restore Ghostel terminals in their saved directories even when ghostel is lazy-loaded
+  (add-to-list 'desktop-buffer-mode-handlers
+               '(ghostel-mode . ghostel-desktop-restore-buffer))
+  (dolist (mode '(symbols-outline-mode
+                  flymake-diagnostics-buffer-mode
+                  flymake-project-diagnostics-mode
+                  help-mode
+                  Info-mode
+                  compilation-mode))
+    (add-to-list 'desktop-modes-not-to-save mode))
+  (unless noninteractive
+    (desktop-save-mode 1)))
 
 ;;; init.el ends here
