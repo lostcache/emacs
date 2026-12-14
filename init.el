@@ -247,6 +247,8 @@
     "SPC f f" "find files"
     "SPC f F" "find files in dir"
     "SPC f r" "recent files"
+    "SPC g"   "git"
+    "SPC g g" "lazygit"
     "SPC p"   "project"
     "SPC p b" "project buffers"
     "SPC p f" "project files"
@@ -697,6 +699,48 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
   :config
   (consult-ghostel-mode 1)
   (define-key ghostel-semi-char-mode-map (kbd "C-c h") #'consult-ghostel-history))
+
+;;; Git (Lazygit in a dedicated Ghostel buffer using Evil Emacs state)
+(defun my/lazygit ()
+  "Open Lazygit for the current repo/project in a dedicated Ghostel buffer.
+Runs in Evil Emacs state so ESC, j/k, and other TUI keys go straight to
+Lazygit without conflicting with Evil or `evil-escape'."
+  (interactive)
+  (unless (executable-find "lazygit")
+    (user-error "Lazygit executable not found in PATH"))
+  (require 'ghostel)
+  (let* ((root (expand-file-name
+                (or (locate-dominating-file default-directory ".git")
+                    (when-let* ((proj (project-current)))
+                      (project-root proj))
+                    default-directory)))
+         (name (format "*lazygit:%s*"
+                       (file-name-nondirectory (directory-file-name root))))
+         (buf (get-buffer name)))
+    (if (and buf (with-current-buffer buf
+                   (and (bound-and-true-p ghostel--process)
+                        (process-live-p ghostel--process))))
+        (progn
+          (pop-to-buffer-same-window buf)
+          (with-current-buffer buf
+            (evil-emacs-state)))
+      (when (buffer-live-p buf)
+        (kill-buffer buf))
+      (let ((new-buf (get-buffer-create name)))
+        (with-current-buffer new-buf
+          (setq default-directory root))
+        ;; Display before `ghostel-exec' so the PTY starts at the window's size
+        (pop-to-buffer-same-window new-buf)
+        (ghostel-exec new-buf "lazygit")
+        (with-current-buffer new-buf
+          (setq-local ghostel-kill-buffer-on-exit t
+                      desktop-save-buffer nil)
+          (when (bound-and-true-p evil-ghostel-mode)
+            (evil-ghostel-mode -1))
+          (evil-emacs-state))))))
+
+(evil-define-key 'normal 'global
+  (kbd "<leader> g g") #'my/lazygit)
 
 ;;; Session Persistence (built-in desktop.el + Ghostel terminal restore)
 (use-package desktop
