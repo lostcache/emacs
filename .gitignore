@@ -17,6 +17,7 @@ backups/
 # Runtime state & history
 custom.el
 desktop/
+dirvish/
 history
 places
 recentf

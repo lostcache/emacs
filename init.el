@@ -23,6 +23,39 @@
 (setq use-package-always-ensure t)
 
 ;;; Theme & UI
+;; Fallbacks in case init.el is loaded standalone without early-init.el
+(defvar my/font-family "Iosevka Nerd Font")
+(defvar my/font-height 100)
+
+(defun my/apply-face-fonts (&rest _)
+  "Apply `my/font-family' to all core faces across existing and future frames."
+  (set-face-attribute 'default           nil :family my/font-family :height my/font-height)
+  (set-face-attribute 'fixed-pitch       nil :family my/font-family :height 1.0)
+  (set-face-attribute 'fixed-pitch-serif nil :family my/font-family :height 1.0)
+  (set-face-attribute 'variable-pitch    nil :family my/font-family :height 1.0))
+
+(defun my/apply-nerd-fontset (&optional frame)
+  "Configure `fontset-default' once for Nerd Font PUA ranges on a GUI frame."
+  (when (and (display-graphic-p frame)
+             (not (frame-parameter frame 'parent-frame)))
+    (let ((spec (font-spec :family my/font-family)))
+      (set-fontset-font t '(#xe000 . #xf8ff) spec)
+      (set-fontset-font t '(#xf0000 . #xffffd) spec))
+    (remove-hook 'after-make-frame-functions #'my/apply-nerd-fontset)))
+
+;; Classic themes (preview & switch live with `M-x consult-theme' or `M-x load-theme')
+(use-package solarized-theme :defer t)
+(use-package gruvbox-theme :defer t)
+(use-package gruber-darker-theme :defer t)
+(use-package dracula-theme :defer t)
+(use-package monokai-theme :defer t)
+(use-package kanagawa-themes :defer t)
+(use-package tokyo-night :defer t)
+(use-package nord-theme :defer t)
+(use-package rose-pine-emacs
+  :vc (:url "https://github.com/thongpv87/rose-pine-emacs" :rev :newest)
+  :defer t)
+
 ;; Make the mode-line and current line number transparent (no background fill or border box)
 (setq modus-themes-common-palette-overrides
       '((bg-mode-line-active unspecified)
@@ -31,7 +64,13 @@
         (border-mode-line-inactive unspecified)
         (bg-line-number-active unspecified)))
 
-(load-theme 'modus-vivendi t)
+(load-theme 'modus-vivendi-tritanopia t)
+
+(my/apply-face-fonts)
+(add-hook 'enable-theme-functions #'my/apply-face-fonts)
+(if (display-graphic-p)
+    (my/apply-nerd-fontset)
+  (add-hook 'after-make-frame-functions #'my/apply-nerd-fontset))
 
 (dolist (face '(mode-line mode-line-active mode-line-inactive))
   (set-face-attribute face nil :background 'unspecified :box nil :inverse-video nil))
@@ -59,7 +98,7 @@
 ;; Status bar (Neovim/lualine-style left & right aligned mode-line via doom-modeline)
 (use-package nerd-icons
   :custom
-  (nerd-icons-font-family "JetBrainsMono Nerd Font"))
+  (nerd-icons-font-family my/font-family))
 
 (use-package doom-modeline
   :after nerd-icons
@@ -98,6 +137,22 @@
   (set-face-attribute 'doom-modeline-evil-emacs-state    nil :foreground "#feacd0" :weight 'bold)
 
   (doom-modeline-mode 1))
+
+;; Per-buffer zoom with Ctrl-+ / Ctrl-= (in), Ctrl-- (out), and Ctrl-0 (reset)
+(setq text-scale-mode-step 1.08)
+
+(defun my/zoom-reset ()
+  "Reset font size in the current buffer to the default."
+  (interactive)
+  (text-scale-increase 0))
+
+(keymap-global-set "C-+" #'text-scale-increase)
+(keymap-global-set "C-=" #'text-scale-increase)
+(keymap-global-set "C--" #'text-scale-decrease)
+(keymap-global-set "C-0" #'my/zoom-reset)
+(keymap-global-set "C-<kp-add>" #'text-scale-increase)
+(keymap-global-set "C-<kp-subtract>" #'text-scale-decrease)
+(keymap-global-set "C-<kp-0>" #'my/zoom-reset)
 
 ;;; Sensible built-in defaults
 (electric-pair-mode 1)
@@ -229,6 +284,8 @@
     "SPC ."   "browse dir/file"
     "SPC d"   "buffer diagnostics"
     "SPC D"   "project diagnostics"
+    "SPC e"   "file tree (sidebar)"
+    "SPC E"   "file manager (dirvish)"
     "SPC b"   "buffer"
     "SPC b b" "switch buffer"
     "SPC b p" "project buffer"
@@ -244,6 +301,8 @@
     "SPC c R" "reconnect lsp"
     "SPC c s" "workspace symbols"
     "SPC f"   "file"
+    "SPC f d" "dirvish"
+    "SPC f e" "file tree (sidebar)"
     "SPC f f" "find files"
     "SPC f F" "find files in dir"
     "SPC f r" "recent files"
@@ -274,6 +333,7 @@
     "SPC t p" "project terminal"
     "SPC t P" "project terminals"
     "SPC t t" "open terminal"
+    "SPC w"   "hop to word"
     "SPC x"   "trouble/symbols"
     "SPC x d" "fuzzy diagnostics"
     "SPC x s" "symbols outline"
@@ -299,6 +359,23 @@
         evil-escape-excluded-states '(normal visual multiedit emacs motion))
   :config
   (evil-escape-mode 1))
+
+;; Hop.nvim-style instant word jump (Avy, triggered on <leader>w)
+(use-package avy
+  :after evil
+  :commands (avy-goto-word-0 avy-goto-char-2 avy-goto-char-timer avy-goto-line)
+  :init
+  (evil-define-key '(normal visual motion) 'global
+    (kbd "<leader> w") #'avy-goto-word-0)
+  :custom
+  ;; Home row first + extra easy keys (avoiding `avy-dispatch-alist' keys) for short 1-2 char hints
+  (avy-keys '(?a ?s ?d ?f ?g ?h ?j ?k ?l ?q ?w ?e ?r ?u ?o ?p ?c ?v ?b))
+  (avy-style 'at-full)
+  (avy-background t)
+  (avy-all-windows t)
+  (avy-single-candidate-jump t)
+  (avy-orders-alist '((avy-goto-char . avy-order-closest)
+                      (avy-goto-word-0 . avy-order-closest))))
 
 ;;; Fuzzy Finder & Minibuffer (Vertico + Orderless + Marginalia + Consult + Embark)
 (use-package vertico
@@ -391,6 +468,130 @@ With prefix arg (C-u), prompts for the directory to search."
   :after (embark consult)
   :hook (embark-collect-mode . consult-preview-at-point-mode))
 
+;;; File Manager (Dired + WDired + Dirvish — oil.nvim / mini.files workflow)
+(use-package dired
+  :ensure nil
+  :custom
+  (dired-listing-switches "-l --almost-all --human-readable --group-directories-first --no-group")
+  (dired-dwim-target t)
+  (dired-recursive-copies 'always)
+  (dired-recursive-deletes 'top)
+  (dired-kill-when-opening-new-dired-buffer t)
+  (dired-auto-revert-buffer t)
+  (delete-by-moving-to-trash t))
+
+(use-package dired-x
+  :ensure nil
+  :after dired
+  :custom
+  ;; Make `dired-omit-mode' hide dotfiles when toggled with `H' / `zh'
+  (dired-omit-files "^\\.?#\\|^\\.$\\|^\\.\\.$\\|^\\.")
+  (dired-omit-verbose nil))
+
+(use-package wdired
+  :ensure nil
+  :custom
+  (wdired-allow-to-change-permissions t)
+  (wdired-create-parent-directories t))
+
+(defun my/dirvish-create-file (path)
+  "Create a new file or directory relative to the current Dirvish directory.
+If PATH ends with `/', create a directory (and any missing parents).
+Otherwise create an empty file (along with any missing parent directories).
+Refreshes the buffer and moves point to the newly created entry."
+  (interactive
+   (list (read-string (format "Create file or dir/ (%s): "
+                              (abbreviate-file-name (dired-current-directory))))))
+  (let ((trimmed (string-trim path)))
+    (when (string-empty-p trimmed)
+      (user-error "Path cannot be empty"))
+    (let* ((dir (dired-current-directory))
+           (dir-p (string-suffix-p "/" trimmed))
+           (target (expand-file-name trimmed dir)))
+      (if dir-p
+          (make-directory target t)
+        (let ((parent (file-name-directory target)))
+          (when (and parent (not (file-directory-p parent)))
+            (make-directory parent t)))
+        (unless (file-exists-p target)
+          (write-region "" nil target nil 'silent)))
+      (revert-buffer)
+      (let ((jump-target (if dir-p (directory-file-name target) target)))
+        (unless (dired-goto-file jump-target)
+          (let* ((rel (file-relative-name jump-target dir))
+                 (top (car (split-string rel "/" t))))
+            (when top
+              (dired-goto-file (expand-file-name top dir)))))))))
+
+(use-package dirvish
+  :after (evil nerd-icons)
+  :init
+  ;; Let Dirvish enhance all Dired buffers (including `dired-jump' and `find-file' on dirs)
+  (dirvish-override-dired-mode 1)
+
+  ;; Neovim / oil.nvim / mini.files-style global triggers
+  (evil-define-key 'normal 'global
+    (kbd "-")           #'dired-jump
+    (kbd "<leader> e")  #'dirvish-side
+    (kbd "<leader> E")  #'dirvish
+    (kbd "<leader> f d") #'dirvish
+    (kbd "<leader> f e") #'dirvish-side)
+  :custom
+  ;; 3-pane mini.files / Ranger layout: parent | current | live preview
+  (dirvish-default-layout '(1 0.11 0.55))
+  (dirvish-attributes '(vc-state subtree-state nerd-icons collapse git-msg file-time file-size))
+  (dirvish-side-attributes '(vc-state subtree-state nerd-icons collapse))
+  (dirvish-subtree-state-style 'nerd)
+  (dirvish-hide-details t)
+  (dirvish-hide-cursor '(dirvish dirvish-side))
+  (dirvish-use-header-line 'global)
+  (dirvish-use-mode-line 'global)
+  (dirvish-mode-line-height 25)
+  (dirvish-header-line-format '(:left (path) :right (free-space)))
+  (dirvish-mode-line-format '(:left (sort symlink) :right (omit yank index)))
+  (dirvish-side-width 34)
+  (dirvish-side-auto-expand t)
+  (dirvish-side-window-parameters '((no-delete-other-windows . t)))
+  :config
+  (dirvish-side-follow-mode 1)
+
+  ;; Evil Normal-state bindings on `dirvish-mode-map' (child of `dired-mode-map')
+  (defun my/setup-dirvish-evil-keys (&rest _)
+    (evil-define-key* 'normal dirvish-mode-map
+      (kbd "h")     #'dired-up-directory
+      (kbd "l")     #'dired-find-file
+      (kbd "-")     #'dired-up-directory
+      (kbd "RET")   #'dired-find-file
+      (kbd "q")     #'dirvish-quit
+      (kbd "TAB")   #'dirvish-subtree-toggle
+      (kbd "<tab>") #'dirvish-subtree-toggle
+      (kbd "a")     #'my/dirvish-create-file
+      (kbd "+")     #'dired-create-directory
+      (kbd "i")     #'wdired-change-to-wdired-mode
+      (kbd "R")     #'dired-do-rename
+      (kbd "D")     #'dired-do-delete
+      (kbd "d")     #'dired-flag-file-deletion
+      (kbd "x")     #'dired-do-flagged-delete
+      (kbd "m")     #'dired-mark
+      (kbd "u")     #'dired-unmark
+      (kbd "U")     #'dired-unmark-all-marks
+      (kbd "y")     #'dirvish-yank-menu
+      (kbd "s")     #'dirvish-quicksort
+      (kbd "f")     #'dirvish-narrow
+      (kbd "H")     #'dired-omit-mode
+      (kbd "zh")    #'dired-omit-mode
+      (kbd "T")     #'dirvish-layout-toggle
+      (kbd "I")     #'dirvish-file-info-menu
+      (kbd "gr")    #'revert-buffer
+      (kbd "?")     #'dirvish-dispatch
+      (kbd "M-l")   #'dirvish-ls-switches-menu
+      (kbd "M-m")   #'dirvish-mark-menu
+      (kbd "M-s")   #'dirvish-setup-menu))
+
+  (my/setup-dirvish-evil-keys)
+  (advice-add 'evil-collection-dired-setup :after #'my/setup-dirvish-evil-keys)
+  (add-hook 'dired-mode-hook #'evil-normalize-keymaps))
+
 ;;; Completion (Orderless + Corfu + Cape + Yasnippet)
 (use-package orderless
   :init
@@ -446,7 +647,78 @@ With prefix arg (C-u), prompts for the directory to search."
 
 ;;; Tree-sitter & Language Modes
 (use-package rust-mode
-  :mode "\\.rs\\'")
+  :defer t
+  :init
+  ;; Derive `rust-mode' (and therefore `rustic-mode') from native `rust-ts-mode'
+  (setq rust-mode-treesitter-derive t))
+
+(use-package rustic
+  :mode ("\\.rs\\'" . rustic-mode)
+  :init
+  (add-to-list 'major-mode-remap-alist '(rust-ts-mode . rustic-mode))
+  (add-to-list 'major-mode-remap-alist '(rust-mode . rustic-mode))
+  :custom
+  (rustic-lsp-client 'eglot)
+  (rustic-lsp-check-command "clippy")
+  ;; Let Apheleia handle async rustfmt on save
+  (rustic-format-trigger nil)
+  :config
+  ;; Workaround: `rust-mode-treesitter' skips `rust-prog-mode', where
+  ;; `rust-in-str-or-cmnt' (used by `rustic-cargo-current-test') lives.
+  (unless (fboundp 'rust-in-str-or-cmnt)
+    (defun rust-in-str-or-cmnt () (nth 8 (syntax-ppss))))
+
+  ;; Let single-key commands work directly inside Rustic's popup windows
+  (evil-set-initial-state 'rustic-popup-mode 'emacs)
+  (evil-set-initial-state 'rustic-popup-help-mode 'emacs)
+
+  ;; Rust / Cargo leader bindings (buffer-local to Rust buffers)
+  (evil-define-key 'normal rustic-mode-map
+    (kbd "<leader> r t") #'rustic-cargo-current-test
+    (kbd "<leader> r T") #'rustic-cargo-test
+    (kbd "<leader> r R") #'rustic-cargo-test-rerun
+    (kbd "<leader> r r") #'rustic-cargo-run
+    (kbd "<leader> r c") #'rustic-cargo-check
+    (kbd "<leader> r b") #'rustic-cargo-build
+    (kbd "<leader> r B") #'rustic-cargo-bench
+    (kbd "<leader> r l") #'rustic-cargo-clippy
+    (kbd "<leader> r L") #'rustic-cargo-clippy-fix
+    (kbd "<leader> r d") #'rustic-cargo-doc
+    (kbd "<leader> r e") #'rustic-cargo-expand
+    (kbd "<leader> r a") #'rustic-cargo-add
+    (kbd "<leader> r x") #'rustic-cargo-rm
+    (kbd "<leader> r o") #'rustic-open-dependency-file
+    (kbd "<leader> r p") #'rustic-popup
+    (kbd "<leader> r D") #'rust-dbg-wrap-or-unwrap
+    (kbd "<leader> r m") #'rust-promote-module-into-dir
+    (kbd "<leader> r /") #'rustic-docstring-dwim)
+
+  ;; Quick test re-runs directly from the *cargo-test* results buffer
+  (evil-define-key 'normal rustic-cargo-test-mode-map
+    (kbd "r") #'rustic-cargo-test-rerun
+    (kbd "t") #'rustic-cargo-test-rerun-current
+    (kbd "q") #'quit-window)
+
+  (which-key-add-major-mode-key-based-replacements 'rustic-mode
+    "SPC r"   "rust/cargo"
+    "SPC r t" "test at point"
+    "SPC r T" "test all"
+    "SPC r R" "rerun last test"
+    "SPC r r" "cargo run"
+    "SPC r c" "cargo check"
+    "SPC r b" "cargo build"
+    "SPC r B" "cargo bench"
+    "SPC r l" "clippy"
+    "SPC r L" "clippy --fix"
+    "SPC r d" "open docs"
+    "SPC r e" "expand macros"
+    "SPC r a" "cargo add"
+    "SPC r x" "cargo rm"
+    "SPC r o" "open Cargo.toml"
+    "SPC r p" "rustic popup"
+    "SPC r D" "toggle dbg!()"
+    "SPC r m" "promote mod to dir"
+    "SPC r /" "docstring dwim"))
 
 (use-package treesit-auto
   :custom
@@ -507,7 +779,7 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
   :ensure nil
   :hook (prog-mode . flymake-mode)
   :custom
-  (flymake-show-diagnostics-at-end-of-line 'short)
+  (flymake-show-diagnostics-at-end-of-line nil)
   (flymake-fringe-indicator-position 'left-fringe)
   (flymake-no-changes-timeout 0.5)
   :config
@@ -547,7 +819,8 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
   :init
   (setq symbols-outline-window-position 'right
         symbols-outline-window-width 32
-        symbols-outline-no-other-window nil)
+        symbols-outline-no-other-window nil
+        symbols-outline-use-nerd-icon-in-gui t)
   :config
   (setq symbols-outline-fetch-fn #'symbols-outline-lsp-fetch)
   (symbols-outline-follow-mode 1)
@@ -758,6 +1031,11 @@ Lazygit without conflicting with Evil or `evil-escape'."
         desktop-restore-forces-onscreen nil
         desktop-files-not-to-save "\\(\\`/[^/:]*:\\|(ftp)\\'\\)")
   :config
+  ;; Don't let restored desktop frames override our configured font
+  (with-eval-after-load 'frameset
+    (push '(font . :never) frameset-filter-alist)
+    (push '(GUI:font . :never) frameset-filter-alist)
+    (push '(font-parameter . :never) frameset-filter-alist))
   ;; Restore Ghostel terminals in their saved directories even when ghostel is lazy-loaded
   (add-to-list 'desktop-buffer-mode-handlers
                '(ghostel-mode . ghostel-desktop-restore-buffer))
@@ -766,7 +1044,11 @@ Lazygit without conflicting with Evil or `evil-escape'."
                   flymake-project-diagnostics-mode
                   help-mode
                   Info-mode
-                  compilation-mode))
+                  compilation-mode
+                  rustic-compilation-mode
+                  rustic-cargo-test-mode
+                  rustic-cargo-clippy-mode
+                  rustic-cargo-run-mode))
     (add-to-list 'desktop-modes-not-to-save mode))
   (unless noninteractive
     (desktop-save-mode 1)))
