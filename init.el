@@ -695,6 +695,17 @@ Refreshes the buffer and moves point to the newly created entry."
   (unless (fboundp 'rust-in-str-or-cmnt)
     (defun rust-in-str-or-cmnt () (nth 8 (syntax-ppss))))
 
+  ;; Emacs 30's `rust-ts-mode' installs `rust-ts-flymake', which pipes the
+  ;; buffer to `clippy-driver -' as a single-file crate.  Without Cargo's
+  ;; manifest, module graph, or `--extern' dependencies it reports bogus
+  ;; errors (`crate::...' unresolved, missing `main' in `rust_out', etc.).
+  ;; Eglot/rust-analyzer already provides project-aware diagnostics.
+  (defun my/rust-ts-remove-standalone-flymake ()
+    "Drop the built-in single-file Clippy Flymake backend."
+    (setq-local flymake-diagnostic-functions
+                (delq 'rust-ts-flymake flymake-diagnostic-functions)))
+  (advice-add 'rust-ts-mode :after #'my/rust-ts-remove-standalone-flymake)
+
   ;; Let single-key commands work directly inside Rustic's popup windows
   (evil-set-initial-state 'rustic-popup-mode 'emacs)
   (evil-set-initial-state 'rustic-popup-help-mode 'emacs)
