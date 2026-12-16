@@ -19,6 +19,7 @@
 (push '(menu-bar-lines . 0) default-frame-alist)
 (push '(tool-bar-lines . 0) default-frame-alist)
 (push '(vertical-scroll-bars) default-frame-alist)
+(push '(background-color . "black") default-frame-alist)
 (push `(font . ,(format "%s-%g" my/font-family (/ my/font-height 10.0)))
       default-frame-alist)
 

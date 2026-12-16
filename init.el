@@ -43,6 +43,21 @@
       (set-fontset-font t '(#xf0000 . #xffffd) spec))
     (remove-hook 'after-make-frame-functions #'my/apply-nerd-fontset)))
 
+(defun my/force-black-background (&rest _)
+  "Force a black background, regardless of the active theme."
+  (dolist (face '(default fringe
+                  mode-line mode-line-active mode-line-inactive
+                  line-number line-number-current-line
+                  line-number-major-tick line-number-minor-tick))
+    (set-face-attribute face nil :background "black"))
+  ;; The doom-modeline accent bar draws its own image from this face, so it
+  ;; has to be blackened separately and its cached image regenerated.
+  (when (facep 'doom-modeline-bar)
+    (set-face-attribute 'doom-modeline-bar nil :background "black")
+    (set-face-attribute 'doom-modeline-bar-inactive nil :background "black")
+    (when (fboundp 'doom-modeline-refresh-bars)
+      (doom-modeline-refresh-bars))))
+
 ;; Classic themes (preview & switch live with `M-x consult-theme' or `M-x load-theme')
 (use-package solarized-theme :defer t)
 (use-package gruvbox-theme :defer t)
@@ -56,7 +71,7 @@
   :vc (:url "https://github.com/thongpv87/rose-pine-emacs" :rev :newest)
   :defer t)
 
-;; Make the mode-line and current line number transparent (no background fill or border box)
+;; Strip the modus mode-line borders/fills; backgrounds are forced black below.
 (setq modus-themes-common-palette-overrides
       '((bg-mode-line-active unspecified)
         (bg-mode-line-inactive unspecified)
@@ -67,19 +82,30 @@
 (load-theme 'modus-vivendi-tritanopia t)
 
 (my/apply-face-fonts)
+(my/force-black-background)
 (add-hook 'enable-theme-functions #'my/apply-face-fonts)
+(add-hook 'enable-theme-functions #'my/force-black-background)
 (if (display-graphic-p)
     (my/apply-nerd-fontset)
   (add-hook 'after-make-frame-functions #'my/apply-nerd-fontset))
 
+;; Keep the mode-line flat; `my/force-black-background' owns its background.
 (dolist (face '(mode-line mode-line-active mode-line-inactive))
-  (set-face-attribute face nil :background 'unspecified :box nil :inverse-video nil))
-(set-face-attribute 'line-number-current-line nil :background 'unspecified)
+  (set-face-attribute face nil :box nil :inverse-video nil))
 
 (setq ring-bell-function 'ignore
       use-short-answers t
       scroll-margin 4
       scroll-conservatively 101)
+
+;; Pixel-level smooth scrolling (mouse wheel, touchpad, PgUp/PgDn)
+(use-package pixel-scroll
+  :ensure nil
+  :custom
+  (pixel-scroll-precision-use-momentum t)
+  (pixel-scroll-precision-interpolate-page t)
+  :config
+  (pixel-scroll-precision-mode 1))
 
 ;; Relative line numbers in programming/text modes (handy for Evil motions like 5j/10k)
 (setq display-line-numbers-type 'relative)
@@ -136,7 +162,8 @@
   (set-face-attribute 'doom-modeline-evil-operator-state nil :foreground "#fec43f" :weight 'bold)
   (set-face-attribute 'doom-modeline-evil-emacs-state    nil :foreground "#feacd0" :weight 'bold)
 
-  (doom-modeline-mode 1))
+  (doom-modeline-mode 1)
+  (my/force-black-background))
 
 ;; Per-buffer zoom with Ctrl-+ / Ctrl-= (in), Ctrl-- (out), and Ctrl-0 (reset)
 (setq text-scale-mode-step 1.08)
