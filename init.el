@@ -1000,11 +1000,55 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
   (consult-ghostel-mode 1)
   (define-key ghostel-semi-char-mode-map (kbd "C-c h") #'consult-ghostel-history))
 
-;;; Git (Lazygit in a dedicated Ghostel buffer using Evil Emacs state)
+;;; Git (Lazygit full-screen window, restoring the previous layout on exit)
+(defvar-local my/lazygit-window-config nil
+  "Window configuration saved before opening Lazygit in this buffer.")
+
+(defun my/lazygit--restore-window-config ()
+  "Restore the window configuration saved for this Lazygit buffer."
+  (when my/lazygit-window-config
+    (let ((config my/lazygit-window-config))
+      (setq my/lazygit-window-config nil)
+      (when (window-configuration-p config)
+        (set-window-configuration config)))))
+
+(defun my/lazygit--show-fullscreen (buf)
+  "Show BUF full-screen in the selected frame and return the saved layout."
+  (let ((config (current-window-configuration)))
+    (delete-other-windows)
+    (set-window-buffer (selected-window) buf)
+    (select-window (selected-window))
+    config))
+
+(defun my/lazygit--show-existing-fullscreen (buf)
+  "Show already-running Lazygit BUF full-screen without losing its saved layout."
+  (let ((config (buffer-local-value 'my/lazygit-window-config buf)))
+    (unless (window-configuration-p config)
+      (setq config (current-window-configuration)))
+    (delete-other-windows)
+    (set-window-buffer (selected-window) buf)
+    (select-window (selected-window))
+    (my/lazygit--finish-setup buf config)))
+
+(defun my/lazygit--finish-setup (buf config)
+  "Finish Lazygit setup in BUF, saving CONFIG for restoration on kill."
+  (with-current-buffer buf
+    ;; Must run after `ghostel-exec', because switching to `ghostel-mode'
+    ;; clears buffer-local variables and hooks.
+    (setq-local my/lazygit-window-config config)
+    (add-hook 'kill-buffer-hook #'my/lazygit--restore-window-config nil t)
+    (setq-local ghostel-kill-buffer-on-exit t
+                desktop-save-buffer nil)
+    (when (bound-and-true-p evil-ghostel-mode)
+      (evil-ghostel-mode -1))
+    (evil-emacs-state)))
+
 (defun my/lazygit ()
-  "Open Lazygit for the current repo/project in a dedicated Ghostel buffer.
-Runs in Evil Emacs state so ESC, j/k, and other TUI keys go straight to
-Lazygit without conflicting with Evil or `evil-escape'."
+  "Open Lazygit full-screen and restore the previous layout when it exits.
+Lazygit runs in a regular Emacs window.  Child frames cannot reliably
+receive keyboard focus under PGTK/Wayland, so this saves the current
+window configuration, fills the frame with Lazygit, and restores the
+exact split layout when the Lazygit buffer is killed."
   (interactive)
   (unless (executable-find "lazygit")
     (user-error "Lazygit executable not found in PATH"))
@@ -1014,30 +1058,45 @@ Lazygit without conflicting with Evil or `evil-escape'."
                     (when-let* ((proj (project-current)))
                       (project-root proj))
                     default-directory)))
-         (name (format "*lazygit:%s*"
-                       (file-name-nondirectory (directory-file-name root))))
-         (buf (get-buffer name)))
-    (if (and buf (with-current-buffer buf
-                   (and (bound-and-true-p ghostel--process)
-                        (process-live-p ghostel--process))))
+         (repo (file-name-nondirectory (directory-file-name root)))
+         (name (format "*lazygit:%s*" repo))
+         (buf (get-buffer name))
+         (running (and buf
+                       (with-current-buffer buf
+                         (and (bound-and-true-p ghostel--process)
+                              (process-live-p ghostel--process))))))
+    (if running
         (progn
-          (pop-to-buffer-same-window buf)
+          (if-let* ((win (get-buffer-window buf t)))
+              (progn
+                (select-frame-set-input-focus (window-frame win))
+                (select-window win))
+            (my/lazygit--show-existing-fullscreen buf))
           (with-current-buffer buf
+            (when (bound-and-true-p evil-ghostel-mode)
+              (evil-ghostel-mode -1))
             (evil-emacs-state)))
       (when (buffer-live-p buf)
-        (kill-buffer buf))
-      (let ((new-buf (get-buffer-create name)))
-        (with-current-buffer new-buf
-          (setq default-directory root))
-        ;; Display before `ghostel-exec' so the PTY starts at the window's size
-        (pop-to-buffer-same-window new-buf)
-        (ghostel-exec new-buf "lazygit")
-        (with-current-buffer new-buf
-          (setq-local ghostel-kill-buffer-on-exit t
-                      desktop-save-buffer nil)
-          (when (bound-and-true-p evil-ghostel-mode)
-            (evil-ghostel-mode -1))
-          (evil-emacs-state))))))
+        (let ((kill-buffer-query-functions nil))
+          (kill-buffer buf)))
+      (setq buf (get-buffer-create name))
+      (with-current-buffer buf
+        (setq default-directory root))
+      (let ((config (my/lazygit--show-fullscreen buf))
+            (ok nil))
+        (unwind-protect
+            (progn
+              (ghostel-exec buf "lazygit")
+              (my/lazygit--finish-setup buf config)
+              (setq ok t))
+          (unless ok
+            (when (buffer-live-p buf)
+              (with-current-buffer buf
+                (setq my/lazygit-window-config nil))
+              (let ((kill-buffer-query-functions nil))
+                (kill-buffer buf)))
+            (when (window-configuration-p config)
+              (set-window-configuration config))))))))
 
 (evil-define-key 'normal 'global
   (kbd "<leader> g g") #'my/lazygit)
