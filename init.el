@@ -1000,55 +1000,148 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
   (consult-ghostel-mode 1)
   (define-key ghostel-semi-char-mode-map (kbd "C-c h") #'consult-ghostel-history))
 
-;;; Git (Lazygit full-screen window, restoring the previous layout on exit)
-(defvar-local my/lazygit-window-config nil
-  "Window configuration saved before opening Lazygit in this buffer.")
+;;; Git (Lazygit in a full-screen frame; the parent layout is never touched)
+(defvar-local my/lazygit-frame nil
+  "Full-screen frame displaying the current Lazygit buffer, if any.")
 
-(defun my/lazygit--restore-window-config ()
-  "Restore the window configuration saved for this Lazygit buffer."
+(defvar-local my/lazygit-window-config nil
+  "Saved window configuration for the TTY fallback, if any.")
+
+(defun my/lazygit--live-frame (buf)
+  "Return the live Lazygit frame for BUF, if any."
+  (when (buffer-live-p buf)
+    (let ((frame (buffer-local-value 'my/lazygit-frame buf)))
+      (and (frame-live-p frame)
+           (eq (frame-parameter frame 'my/lazygit-buffer) buf)
+           frame))))
+
+(defun my/lazygit--cleanup ()
+  "Close this Lazygit buffer's frame or restore its saved window layout."
+  (when my/lazygit-frame
+    (let ((frame my/lazygit-frame)
+          (parent (frame-parameter my/lazygit-frame 'my/lazygit-parent)))
+      (setq my/lazygit-frame nil)
+      (when (frame-live-p frame)
+        (set-frame-parameter frame 'my/lazygit-buffer nil)
+        (delete-frame frame))
+      (when (and parent (frame-live-p parent))
+        (select-frame-set-input-focus parent))))
   (when my/lazygit-window-config
     (let ((config my/lazygit-window-config))
       (setq my/lazygit-window-config nil)
       (when (window-configuration-p config)
-        (set-window-configuration config)))))
+        (run-at-time 0 nil #'set-window-configuration config)))))
 
-(defun my/lazygit--show-fullscreen (buf)
-  "Show BUF full-screen in the selected frame and return the saved layout."
-  (let ((config (current-window-configuration)))
-    (delete-other-windows)
-    (set-window-buffer (selected-window) buf)
-    (select-window (selected-window))
-    config))
+(defun my/lazygit--frame-deleted (frame)
+  "Clean up the Lazygit buffer if its frame is closed externally."
+  (let ((buf (frame-parameter frame 'my/lazygit-buffer)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        ;; If cleanup already cleared `my/lazygit-frame', this deletion came
+        ;; from us and the buffer is already being killed.
+        (when (eq my/lazygit-frame frame)
+          (setq my/lazygit-frame nil)
+          (let ((kill-buffer-query-functions nil))
+            (kill-buffer buf)))))))
 
-(defun my/lazygit--show-existing-fullscreen (buf)
-  "Show already-running Lazygit BUF full-screen without losing its saved layout."
-  (let ((config (buffer-local-value 'my/lazygit-window-config buf)))
-    (unless (window-configuration-p config)
-      (setq config (current-window-configuration)))
-    (delete-other-windows)
-    (set-window-buffer (selected-window) buf)
-    (select-window (selected-window))
-    (my/lazygit--finish-setup buf config)))
+(add-hook 'delete-frame-functions #'my/lazygit--frame-deleted)
 
-(defun my/lazygit--finish-setup (buf config)
-  "Finish Lazygit setup in BUF, saving CONFIG for restoration on kill."
+(defun my/lazygit--make-frame (buf parent)
+  "Create a full-screen top-level frame for Lazygit buffer BUF."
+  (make-frame
+   `((name . ,(buffer-name buf))
+     (fullscreen . fullboth)
+     (width . ,(frame-width parent))
+     (height . ,(frame-height parent))
+     (menu-bar-lines . 0)
+     (tool-bar-lines . 0)
+     (vertical-scroll-bars . nil)
+     (desktop-dont-save . t)
+     (my/lazygit-buffer . ,buf)
+     (my/lazygit-parent . ,parent))))
+
+(defun my/lazygit--show-in-frame (buf)
+  "Show Lazygit buffer BUF in a new full-screen frame and return it."
+  (let* ((parent (selected-frame))
+         (frame (my/lazygit--make-frame buf parent))
+         (win (frame-root-window frame)))
+    (set-window-buffer win buf)
+    (select-frame-set-input-focus frame)
+    (set-frame-selected-window frame win)
+    (select-window win)
+    frame))
+
+(defun my/lazygit--finish-setup (buf &optional frame)
+  "Finish Lazygit setup in BUF.
+When FRAME is non-nil, arrange for it to be deleted when BUF is killed."
   (with-current-buffer buf
     ;; Must run after `ghostel-exec', because switching to `ghostel-mode'
     ;; clears buffer-local variables and hooks.
-    (setq-local my/lazygit-window-config config)
-    (add-hook 'kill-buffer-hook #'my/lazygit--restore-window-config nil t)
+    (when frame
+      (setq-local my/lazygit-frame frame)
+      (add-hook 'kill-buffer-hook #'my/lazygit--cleanup nil t))
     (setq-local ghostel-kill-buffer-on-exit t
                 desktop-save-buffer nil)
     (when (bound-and-true-p evil-ghostel-mode)
       (evil-ghostel-mode -1))
     (evil-emacs-state)))
 
+(defun my/lazygit--run-in-frame (root buf)
+  "Start Lazygit in BUF at ROOT inside a new full-screen frame."
+  (let ((frame nil)
+        (ok nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer buf
+            (setq default-directory root))
+          (setq frame (my/lazygit--show-in-frame buf))
+          (ghostel-exec buf "lazygit")
+          (my/lazygit--finish-setup buf frame)
+          (select-frame-set-input-focus frame)
+          (setq ok t))
+      (unless ok
+        (when (and frame (frame-live-p frame))
+          (when (buffer-live-p buf)
+            (with-current-buffer buf
+              (setq my/lazygit-frame nil)))
+          (set-frame-parameter frame 'my/lazygit-buffer nil)
+          (delete-frame frame))
+        (when (buffer-live-p buf)
+          (with-current-buffer buf
+            (setq my/lazygit-frame nil))
+          (let ((kill-buffer-query-functions nil))
+            (kill-buffer buf)))))))
+
+(defun my/lazygit--run-in-window (root buf)
+  "TTY fallback: run Lazygit in BUF at ROOT full-screen in the current frame."
+  (with-current-buffer buf
+    (setq default-directory root))
+  (let ((config (current-window-configuration))
+        (ok nil))
+    (delete-other-windows)
+    (set-window-buffer (selected-window) buf)
+    (select-window (selected-window))
+    (unwind-protect
+        (progn
+          (ghostel-exec buf "lazygit")
+          (with-current-buffer buf
+            (setq-local my/lazygit-window-config config)
+            (add-hook 'kill-buffer-hook #'my/lazygit--cleanup nil t))
+          (my/lazygit--finish-setup buf)
+          (setq ok t))
+      (unless ok
+        (when (buffer-live-p buf)
+          (with-current-buffer buf
+            (setq my/lazygit-window-config nil))
+          (let ((kill-buffer-query-functions nil))
+            (kill-buffer buf)))
+        (when (window-configuration-p config)
+          (set-window-configuration config))))))
+
 (defun my/lazygit ()
-  "Open Lazygit full-screen and restore the previous layout when it exits.
-Lazygit runs in a regular Emacs window.  Child frames cannot reliably
-receive keyboard focus under PGTK/Wayland, so this saves the current
-window configuration, fills the frame with Lazygit, and restores the
-exact split layout when the Lazygit buffer is killed."
+  "Open Lazygit full-screen in its own frame.
+The current frame's splits and terminals are left completely untouched;
+closing Lazygit deletes its frame and returns focus to the current frame."
   (interactive)
   (unless (executable-find "lazygit")
     (user-error "Lazygit executable not found in PATH"))
@@ -1066,37 +1159,23 @@ exact split layout when the Lazygit buffer is killed."
                          (and (bound-and-true-p ghostel--process)
                               (process-live-p ghostel--process))))))
     (if running
-        (progn
-          (if-let* ((win (get-buffer-window buf t)))
-              (progn
-                (select-frame-set-input-focus (window-frame win))
-                (select-window win))
-            (my/lazygit--show-existing-fullscreen buf))
-          (with-current-buffer buf
-            (when (bound-and-true-p evil-ghostel-mode)
-              (evil-ghostel-mode -1))
-            (evil-emacs-state)))
+        (if (display-graphic-p)
+            (let* ((frame (or (my/lazygit--live-frame buf)
+                              (my/lazygit--show-in-frame buf)))
+                   (win (frame-root-window frame)))
+              (my/lazygit--finish-setup buf frame)
+              (select-frame-set-input-focus frame)
+              (when (window-live-p win)
+                (select-window win)))
+          (pop-to-buffer-same-window buf)
+          (my/lazygit--finish-setup buf))
       (when (buffer-live-p buf)
         (let ((kill-buffer-query-functions nil))
           (kill-buffer buf)))
       (setq buf (get-buffer-create name))
-      (with-current-buffer buf
-        (setq default-directory root))
-      (let ((config (my/lazygit--show-fullscreen buf))
-            (ok nil))
-        (unwind-protect
-            (progn
-              (ghostel-exec buf "lazygit")
-              (my/lazygit--finish-setup buf config)
-              (setq ok t))
-          (unless ok
-            (when (buffer-live-p buf)
-              (with-current-buffer buf
-                (setq my/lazygit-window-config nil))
-              (let ((kill-buffer-query-functions nil))
-                (kill-buffer buf)))
-            (when (window-configuration-p config)
-              (set-window-configuration config))))))))
+      (if (display-graphic-p)
+          (my/lazygit--run-in-frame root buf)
+        (my/lazygit--run-in-window root buf)))))
 
 (evil-define-key 'normal 'global
   (kbd "<leader> g g") #'my/lazygit)
