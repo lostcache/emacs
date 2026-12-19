@@ -59,7 +59,9 @@
       (doom-modeline-refresh-bars))))
 
 ;; Classic themes (preview & switch live with `M-x consult-theme' or `M-x load-theme')
-(use-package solarized-theme :defer t)
+(use-package solarized-theme
+  :config
+  (load-theme 'solarized-dark t))
 (use-package gruvbox-theme :defer t)
 (use-package gruber-darker-theme :defer t)
 (use-package dracula-theme :defer t)
@@ -67,6 +69,7 @@
 (use-package kanagawa-themes :defer t)
 (use-package tokyo-night :defer t)
 (use-package nord-theme :defer t)
+(use-package zenburn-theme :defer t)
 (use-package rose-pine-emacs
   :vc (:url "https://github.com/thongpv87/rose-pine-emacs" :rev :newest)
   :defer t)
@@ -78,8 +81,6 @@
         (border-mode-line-active unspecified)
         (border-mode-line-inactive unspecified)
         (bg-line-number-active unspecified)))
-
-(load-theme 'modus-vivendi-tritanopia t)
 
 (my/apply-face-fonts)
 (my/force-black-background)
@@ -111,6 +112,13 @@
 (setq display-line-numbers-type 'relative)
 (add-hook 'prog-mode-hook #'display-line-numbers-mode)
 (add-hook 'text-mode-hook #'display-line-numbers-mode)
+
+;; Treat underscores as word constituents (like Neovim's default `iskeyword')
+;; so identifiers like `first_second` move as a single word in Evil.
+(defun my/underscore-as-word ()
+  "Make `_' part of words in the current buffer."
+  (modify-syntax-entry ?_ "w"))
+(add-hook 'after-change-major-mode-hook #'my/underscore-as-word)
 
 (column-number-mode 1)
 (show-paren-mode 1)
@@ -276,6 +284,7 @@
     (kbd "<leader> ,")   #'consult-project-buffer
     (kbd "<leader> /")   #'consult-ripgrep
     (kbd "<leader> .")   #'find-file
+    (kbd "<leader> n")   #'evil-ex-nohighlight
     (kbd "<leader> f f") #'my/telescope-find-files
     (kbd "<leader> f r") #'consult-recent-file
     (kbd "<leader> f F") #'my/telescope-find-files-in-dir
@@ -311,8 +320,8 @@
     "SPC ."   "browse dir/file"
     "SPC d"   "buffer diagnostics"
     "SPC D"   "project diagnostics"
-    "SPC e"   "file tree (sidebar)"
-    "SPC E"   "file manager (dirvish)"
+    "SPC e"   "ranger (Miller columns)"
+    "SPC E"   "deer (minimal ranger)"
     "SPC b"   "buffer"
     "SPC b b" "switch buffer"
     "SPC b p" "project buffer"
@@ -328,13 +337,14 @@
     "SPC c R" "reconnect lsp"
     "SPC c s" "workspace symbols"
     "SPC f"   "file"
-    "SPC f d" "dirvish"
-    "SPC f e" "file tree (sidebar)"
+    "SPC f d" "ranger"
+    "SPC f e" "deer (minimal ranger)"
     "SPC f f" "find files"
     "SPC f F" "find files in dir"
     "SPC f r" "recent files"
     "SPC g"   "git"
     "SPC g g" "lazygit"
+    "SPC n"   "no highlight"
     "SPC p"   "project"
     "SPC p b" "project buffers"
     "SPC p f" "project files"
@@ -495,129 +505,26 @@ With prefix arg (C-u), prompts for the directory to search."
   :after (embark consult)
   :hook (embark-collect-mode . consult-preview-at-point-mode))
 
-;;; File Manager (Dired + WDired + Dirvish — oil.nvim / mini.files workflow)
-(use-package dired
-  :ensure nil
-  :custom
-  (dired-listing-switches "-l --almost-all --human-readable --group-directories-first --no-group")
-  (dired-dwim-target t)
-  (dired-recursive-copies 'always)
-  (dired-recursive-deletes 'top)
-  (dired-kill-when-opening-new-dired-buffer t)
-  (dired-auto-revert-buffer t)
-  (delete-by-moving-to-trash t))
-
-(use-package dired-x
-  :ensure nil
-  :after dired
-  :custom
-  ;; Make `dired-omit-mode' hide dotfiles when toggled with `H' / `zh'
-  (dired-omit-files "^\\.?#\\|^\\.$\\|^\\.\\.$\\|^\\.")
-  (dired-omit-verbose nil))
-
-(use-package wdired
-  :ensure nil
-  :custom
-  (wdired-allow-to-change-permissions t)
-  (wdired-create-parent-directories t))
-
-(defun my/dirvish-create-file (path)
-  "Create a new file or directory relative to the current Dirvish directory.
-If PATH ends with `/', create a directory (and any missing parents).
-Otherwise create an empty file (along with any missing parent directories).
-Refreshes the buffer and moves point to the newly created entry."
-  (interactive
-   (list (read-string (format "Create file or dir/ (%s): "
-                              (abbreviate-file-name (dired-current-directory))))))
-  (let ((trimmed (string-trim path)))
-    (when (string-empty-p trimmed)
-      (user-error "Path cannot be empty"))
-    (let* ((dir (dired-current-directory))
-           (dir-p (string-suffix-p "/" trimmed))
-           (target (expand-file-name trimmed dir)))
-      (if dir-p
-          (make-directory target t)
-        (let ((parent (file-name-directory target)))
-          (when (and parent (not (file-directory-p parent)))
-            (make-directory parent t)))
-        (unless (file-exists-p target)
-          (write-region "" nil target nil 'silent)))
-      (revert-buffer)
-      (let ((jump-target (if dir-p (directory-file-name target) target)))
-        (unless (dired-goto-file jump-target)
-          (let* ((rel (file-relative-name jump-target dir))
-                 (top (car (split-string rel "/" t))))
-            (when top
-              (dired-goto-file (expand-file-name top dir)))))))))
-
-(use-package dirvish
-  :after (evil nerd-icons)
+;;; File Manager (Ranger — Miller columns, Dired-based)
+(use-package ranger
+  :after evil
   :init
-  ;; Let Dirvish enhance all Dired buffers (including `dired-jump' and `find-file' on dirs)
-  (dirvish-override-dired-mode 1)
-
-  ;; Neovim / oil.nvim / mini.files-style global triggers
+  (setq ranger-override-dired 'ranger
+        ranger-parent-depth 1
+        ranger-width-parents 0.14
+        ranger-width-preview 0.55
+        ranger-preview-file t
+        ranger-listing-dir-first t
+        ranger-hide-cursor t)
   (evil-define-key 'normal 'global
-    (kbd "-")           #'dired-jump
-    (kbd "<leader> e")  #'dirvish-side
-    (kbd "<leader> E")  #'dirvish
-    (kbd "<leader> f d") #'dirvish
-    (kbd "<leader> f e") #'dirvish-side)
-  :custom
-  ;; 3-pane mini.files / Ranger layout: parent | current | live preview
-  (dirvish-default-layout '(1 0.11 0.55))
-  (dirvish-attributes '(vc-state subtree-state nerd-icons collapse git-msg file-time file-size))
-  (dirvish-side-attributes '(vc-state subtree-state nerd-icons collapse))
-  (dirvish-subtree-state-style 'nerd)
-  (dirvish-hide-details t)
-  (dirvish-hide-cursor '(dirvish dirvish-side))
-  (dirvish-use-header-line 'global)
-  (dirvish-use-mode-line 'global)
-  (dirvish-mode-line-height 25)
-  (dirvish-header-line-format '(:left (path) :right (free-space)))
-  (dirvish-mode-line-format '(:left (sort symlink) :right (omit yank index)))
-  (dirvish-side-width 34)
-  (dirvish-side-auto-expand t)
-  (dirvish-side-window-parameters '((no-delete-other-windows . t)))
+    (kbd "-")            #'ranger
+    (kbd "<leader> e")   #'ranger
+    (kbd "<leader> E")   #'deer
+    (kbd "<leader> f d") #'ranger
+    (kbd "<leader> f e") #'deer)
   :config
-  (dirvish-side-follow-mode 1)
-
-  ;; Evil Normal-state bindings on `dirvish-mode-map' (child of `dired-mode-map')
-  (defun my/setup-dirvish-evil-keys (&rest _)
-    (evil-define-key* 'normal dirvish-mode-map
-      (kbd "h")     #'dired-up-directory
-      (kbd "l")     #'dired-find-file
-      (kbd "-")     #'dired-up-directory
-      (kbd "RET")   #'dired-find-file
-      (kbd "q")     #'dirvish-quit
-      (kbd "TAB")   #'dirvish-subtree-toggle
-      (kbd "<tab>") #'dirvish-subtree-toggle
-      (kbd "a")     #'my/dirvish-create-file
-      (kbd "+")     #'dired-create-directory
-      (kbd "i")     #'wdired-change-to-wdired-mode
-      (kbd "R")     #'dired-do-rename
-      (kbd "D")     #'dired-do-delete
-      (kbd "d")     #'dired-flag-file-deletion
-      (kbd "x")     #'dired-do-flagged-delete
-      (kbd "m")     #'dired-mark
-      (kbd "u")     #'dired-unmark
-      (kbd "U")     #'dired-unmark-all-marks
-      (kbd "y")     #'dirvish-yank-menu
-      (kbd "s")     #'dirvish-quicksort
-      (kbd "f")     #'dirvish-narrow
-      (kbd "H")     #'dired-omit-mode
-      (kbd "zh")    #'dired-omit-mode
-      (kbd "T")     #'dirvish-layout-toggle
-      (kbd "I")     #'dirvish-file-info-menu
-      (kbd "gr")    #'revert-buffer
-      (kbd "?")     #'dirvish-dispatch
-      (kbd "M-l")   #'dirvish-ls-switches-menu
-      (kbd "M-m")   #'dirvish-mark-menu
-      (kbd "M-s")   #'dirvish-setup-menu))
-
-  (my/setup-dirvish-evil-keys)
-  (advice-add 'evil-collection-dired-setup :after #'my/setup-dirvish-evil-keys)
-  (add-hook 'dired-mode-hook #'evil-normalize-keymaps))
+  ;; Open Dired buffers as Ranger (parent/current/preview columns).
+  (ranger-override-dired-mode 1))
 
 ;;; Completion (Orderless + Corfu + Cape + Yasnippet)
 (use-package orderless
@@ -726,6 +633,14 @@ Refreshes the buffer and moves point to the newly created entry."
     (kbd "t") #'rustic-cargo-test-rerun-current
     (kbd "q") #'quit-window)
 
+  ;; Move focus to the *cargo-test* results buffer whenever a test run opens it.
+  (defun my/rustic-focus-test-buffer (&rest _)
+    "Select the cargo test results window after starting a test."
+    (when-let* ((win (get-buffer-window rustic-test-buffer-name (selected-frame))))
+      (my/focus-buffer-window win)))
+  (advice-add 'rustic-cargo-test-run :after #'my/rustic-focus-test-buffer)
+  (advice-add 'rustic-cargo-run-test :after #'my/rustic-focus-test-buffer)
+
   (which-key-add-major-mode-key-based-replacements 'rustic-mode
     "SPC r"   "rust/cargo"
     "SPC r t" "test at point"
@@ -771,6 +686,14 @@ Refreshes the buffer and moves point to the newly created entry."
       (eldoc-box-help-at-point)
     (eldoc-doc-buffer)))
 
+(defun my/focus-buffer-window (window)
+  "Select WINDOW and sync Evil state so the cursor visibly moves there."
+  (when (window-live-p window)
+    (select-window window)
+    (when (and (bound-and-true-p evil-mode)
+               (fboundp 'evil-normal-state))
+      (evil-normal-state))))
+
 (defun my/trouble--toggle-diagnostics (project-p)
   "Toggle a Trouble-style bottom diagnostics drawer.
 When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostics."
@@ -790,7 +713,7 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
                         (string-prefix-p "*Flymake diagnostics"
                                          (buffer-name (window-buffer win))))
                       (window-list))))
-        (select-window w)))))
+        (my/focus-buffer-window w)))))
 
 (defun my/trouble-diagnostics ()
   "Toggle Trouble-style diagnostics drawer for the current buffer."
@@ -971,7 +894,7 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
 
 ;;; Terminal (Ghostel — powered by libghostty-vt + Evil + Consult)
 (use-package ghostel
-  :commands (ghostel ghostel-project ghostel-project-new ghostel-other-window)
+  :commands (ghostel ghostel-new ghostel-project ghostel-project-new ghostel-other-window)
   :init
   (setq ghostel-module-directory (expand-file-name "ghostel/" user-emacs-directory)
         ghostel-module-auto-install 'download)
@@ -985,6 +908,9 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
     (kbd "<leader> t h") #'consult-ghostel-history)
   (with-eval-after-load 'project
     (add-to-list 'project-switch-commands '(ghostel-project "Ghostel") t)))
+
+;; Vim-style `:term` opens a fresh Ghostel terminal each time.
+(evil-ex-define-cmd "term" #'ghostel-new)
 
 (use-package evil-ghostel
   :after (ghostel evil)
@@ -1000,148 +926,11 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
   (consult-ghostel-mode 1)
   (define-key ghostel-semi-char-mode-map (kbd "C-c h") #'consult-ghostel-history))
 
-;;; Git (Lazygit in a full-screen frame; the parent layout is never touched)
-(defvar-local my/lazygit-frame nil
-  "Full-screen frame displaying the current Lazygit buffer, if any.")
-
-(defvar-local my/lazygit-window-config nil
-  "Saved window configuration for the TTY fallback, if any.")
-
-(defun my/lazygit--live-frame (buf)
-  "Return the live Lazygit frame for BUF, if any."
-  (when (buffer-live-p buf)
-    (let ((frame (buffer-local-value 'my/lazygit-frame buf)))
-      (and (frame-live-p frame)
-           (eq (frame-parameter frame 'my/lazygit-buffer) buf)
-           frame))))
-
-(defun my/lazygit--cleanup ()
-  "Close this Lazygit buffer's frame or restore its saved window layout."
-  (when my/lazygit-frame
-    (let ((frame my/lazygit-frame)
-          (parent (frame-parameter my/lazygit-frame 'my/lazygit-parent)))
-      (setq my/lazygit-frame nil)
-      (when (frame-live-p frame)
-        (set-frame-parameter frame 'my/lazygit-buffer nil)
-        (delete-frame frame))
-      (when (and parent (frame-live-p parent))
-        (select-frame-set-input-focus parent))))
-  (when my/lazygit-window-config
-    (let ((config my/lazygit-window-config))
-      (setq my/lazygit-window-config nil)
-      (when (window-configuration-p config)
-        (run-at-time 0 nil #'set-window-configuration config)))))
-
-(defun my/lazygit--frame-deleted (frame)
-  "Clean up the Lazygit buffer if its frame is closed externally."
-  (let ((buf (frame-parameter frame 'my/lazygit-buffer)))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf
-        ;; If cleanup already cleared `my/lazygit-frame', this deletion came
-        ;; from us and the buffer is already being killed.
-        (when (eq my/lazygit-frame frame)
-          (setq my/lazygit-frame nil)
-          (let ((kill-buffer-query-functions nil))
-            (kill-buffer buf)))))))
-
-(add-hook 'delete-frame-functions #'my/lazygit--frame-deleted)
-
-(defun my/lazygit--make-frame (buf parent)
-  "Create a full-screen top-level frame for Lazygit buffer BUF."
-  (make-frame
-   `((name . ,(buffer-name buf))
-     (fullscreen . fullboth)
-     (width . ,(frame-width parent))
-     (height . ,(frame-height parent))
-     (menu-bar-lines . 0)
-     (tool-bar-lines . 0)
-     (vertical-scroll-bars . nil)
-     (desktop-dont-save . t)
-     (my/lazygit-buffer . ,buf)
-     (my/lazygit-parent . ,parent))))
-
-(defun my/lazygit--show-in-frame (buf)
-  "Show Lazygit buffer BUF in a new full-screen frame and return it."
-  (let* ((parent (selected-frame))
-         (frame (my/lazygit--make-frame buf parent))
-         (win (frame-root-window frame)))
-    (set-window-buffer win buf)
-    (select-frame-set-input-focus frame)
-    (set-frame-selected-window frame win)
-    (select-window win)
-    frame))
-
-(defun my/lazygit--finish-setup (buf &optional frame)
-  "Finish Lazygit setup in BUF.
-When FRAME is non-nil, arrange for it to be deleted when BUF is killed."
-  (with-current-buffer buf
-    ;; Must run after `ghostel-exec', because switching to `ghostel-mode'
-    ;; clears buffer-local variables and hooks.
-    (when frame
-      (setq-local my/lazygit-frame frame)
-      (add-hook 'kill-buffer-hook #'my/lazygit--cleanup nil t))
-    (setq-local ghostel-kill-buffer-on-exit t
-                desktop-save-buffer nil)
-    (when (bound-and-true-p evil-ghostel-mode)
-      (evil-ghostel-mode -1))
-    (evil-emacs-state)))
-
-(defun my/lazygit--run-in-frame (root buf)
-  "Start Lazygit in BUF at ROOT inside a new full-screen frame."
-  (let ((frame nil)
-        (ok nil))
-    (unwind-protect
-        (progn
-          (with-current-buffer buf
-            (setq default-directory root))
-          (setq frame (my/lazygit--show-in-frame buf))
-          (ghostel-exec buf "lazygit")
-          (my/lazygit--finish-setup buf frame)
-          (select-frame-set-input-focus frame)
-          (setq ok t))
-      (unless ok
-        (when (and frame (frame-live-p frame))
-          (when (buffer-live-p buf)
-            (with-current-buffer buf
-              (setq my/lazygit-frame nil)))
-          (set-frame-parameter frame 'my/lazygit-buffer nil)
-          (delete-frame frame))
-        (when (buffer-live-p buf)
-          (with-current-buffer buf
-            (setq my/lazygit-frame nil))
-          (let ((kill-buffer-query-functions nil))
-            (kill-buffer buf)))))))
-
-(defun my/lazygit--run-in-window (root buf)
-  "TTY fallback: run Lazygit in BUF at ROOT full-screen in the current frame."
-  (with-current-buffer buf
-    (setq default-directory root))
-  (let ((config (current-window-configuration))
-        (ok nil))
-    (delete-other-windows)
-    (set-window-buffer (selected-window) buf)
-    (select-window (selected-window))
-    (unwind-protect
-        (progn
-          (ghostel-exec buf "lazygit")
-          (with-current-buffer buf
-            (setq-local my/lazygit-window-config config)
-            (add-hook 'kill-buffer-hook #'my/lazygit--cleanup nil t))
-          (my/lazygit--finish-setup buf)
-          (setq ok t))
-      (unless ok
-        (when (buffer-live-p buf)
-          (with-current-buffer buf
-            (setq my/lazygit-window-config nil))
-          (let ((kill-buffer-query-functions nil))
-            (kill-buffer buf)))
-        (when (window-configuration-p config)
-          (set-window-configuration config))))))
-
+;;; Git (Lazygit in a dedicated Ghostel buffer using Evil Emacs state)
 (defun my/lazygit ()
-  "Open Lazygit full-screen in its own frame.
-The current frame's splits and terminals are left completely untouched;
-closing Lazygit deletes its frame and returns focus to the current frame."
+  "Open Lazygit for the current repo/project in a dedicated Ghostel buffer.
+Runs in Evil Emacs state so ESC, j/k, and other TUI keys go straight to
+Lazygit without conflicting with Evil or `evil-escape'."
   (interactive)
   (unless (executable-find "lazygit")
     (user-error "Lazygit executable not found in PATH"))
@@ -1151,31 +940,30 @@ closing Lazygit deletes its frame and returns focus to the current frame."
                     (when-let* ((proj (project-current)))
                       (project-root proj))
                     default-directory)))
-         (repo (file-name-nondirectory (directory-file-name root)))
-         (name (format "*lazygit:%s*" repo))
-         (buf (get-buffer name))
-         (running (and buf
-                       (with-current-buffer buf
-                         (and (bound-and-true-p ghostel--process)
-                              (process-live-p ghostel--process))))))
-    (if running
-        (if (display-graphic-p)
-            (let* ((frame (or (my/lazygit--live-frame buf)
-                              (my/lazygit--show-in-frame buf)))
-                   (win (frame-root-window frame)))
-              (my/lazygit--finish-setup buf frame)
-              (select-frame-set-input-focus frame)
-              (when (window-live-p win)
-                (select-window win)))
+         (name (format "*lazygit:%s*"
+                       (file-name-nondirectory (directory-file-name root))))
+         (buf (get-buffer name)))
+    (if (and buf (with-current-buffer buf
+                   (and (bound-and-true-p ghostel--process)
+                        (process-live-p ghostel--process))))
+        (progn
           (pop-to-buffer-same-window buf)
-          (my/lazygit--finish-setup buf))
+          (with-current-buffer buf
+            (evil-emacs-state)))
       (when (buffer-live-p buf)
-        (let ((kill-buffer-query-functions nil))
-          (kill-buffer buf)))
-      (setq buf (get-buffer-create name))
-      (if (display-graphic-p)
-          (my/lazygit--run-in-frame root buf)
-        (my/lazygit--run-in-window root buf)))))
+        (kill-buffer buf))
+      (let ((new-buf (get-buffer-create name)))
+        (with-current-buffer new-buf
+          (setq default-directory root))
+        ;; Display before `ghostel-exec' so the PTY starts at the window's size
+        (pop-to-buffer-same-window new-buf)
+        (ghostel-exec new-buf "lazygit")
+        (with-current-buffer new-buf
+          (setq-local ghostel-kill-buffer-on-exit t
+                      desktop-save-buffer nil)
+          (when (bound-and-true-p evil-ghostel-mode)
+            (evil-ghostel-mode -1))
+          (evil-emacs-state))))))
 
 (evil-define-key 'normal 'global
   (kbd "<leader> g g") #'my/lazygit)
