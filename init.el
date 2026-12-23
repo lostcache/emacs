@@ -45,7 +45,7 @@
 
 (defun my/force-black-background (&rest _)
   "Force a black background, regardless of the active theme."
-  (dolist (face '(default fringe
+  (dolist (face '(default fringe header-line
                   mode-line mode-line-active mode-line-inactive
                   line-number line-number-current-line
                   line-number-major-tick line-number-minor-tick))
@@ -90,20 +90,28 @@
     (my/apply-nerd-fontset)
   (add-hook 'after-make-frame-functions #'my/apply-nerd-fontset))
 
-;; Keep the mode-line flat; `my/force-black-background' owns its background.
-(dolist (face '(mode-line mode-line-active mode-line-inactive))
+;; Keep the mode-line and header-line flat; `my/force-black-background' owns
+;; their backgrounds.
+(dolist (face '(mode-line mode-line-active mode-line-inactive header-line))
   (set-face-attribute face nil :box nil :inverse-video nil))
 
 (setq ring-bell-function 'ignore
       use-short-answers t
-      scroll-margin 4
+      ;; A non-zero margin makes redisplay fight pixel scrolling and jump the
+      ;; viewport back while scrolling (Emacs bug#66769).
+      scroll-margin 0
       scroll-conservatively 101)
 
 ;; Pixel-level smooth scrolling (mouse wheel, touchpad, PgUp/PgDn)
 (use-package pixel-scroll
   :ensure nil
   :custom
-  (pixel-scroll-precision-use-momentum t)
+  ;; Momentum causes jittery/overshooting scrolls (and is asymmetric when
+  ;; scrolling upward); most input stacks already provide it.
+  (pixel-scroll-precision-use-momentum nil)
+  ;; Interpolating discrete mouse-wheel events causes stutter; native
+  ;; trackpad events are already pixel-precise.
+  (pixel-scroll-precision-interpolate-mice nil)
   (pixel-scroll-precision-interpolate-page t)
   :config
   (pixel-scroll-precision-mode 1))
@@ -172,6 +180,126 @@
 
   (doom-modeline-mode 1)
   (my/force-black-background))
+
+;;; Breadcrumbs (narrow VS Code-style path bar above file buffers)
+(defvar my/dap-ui-visible nil
+  "Non-nil while the debugger side panels are displayed.")
+
+(defface my/breadcrumb-dir
+  '((t (:inherit header-line :foreground "#8a8f98" :height 0.85)))
+  "Face for directory segments in the breadcrumb header line.")
+(defface my/breadcrumb-file
+  '((t (:inherit header-line :foreground "#e6e6e6" :weight semi-bold :height 0.85)))
+  "Face for the file segment in the breadcrumb header line.")
+(defface my/breadcrumb-separator
+  '((t (:inherit header-line :foreground "#5c6370" :height 0.85)))
+  "Face for separators in the breadcrumb header line.")
+
+(defun my/breadcrumb--click-map (path)
+  "Return a header-line keymap that opens PATH when clicked."
+  (let ((map (make-sparse-keymap)))
+    (define-key map [header-line down-mouse-1] #'ignore)
+    (define-key map [header-line mouse-1]
+                (lambda (event)
+                  (interactive "e")
+                  (let ((win (posn-window (event-start event))))
+                    (with-selected-window (if (window-live-p win) win (selected-window))
+                      (if (file-directory-p path)
+                          (dired path)
+                        (find-file path))))))
+    map))
+
+(defun my/breadcrumb--components (file)
+  "Return breadcrumb segments for FILE as a list of (LABEL . PATH).
+Paths are relative to the project root when available, otherwise to `~'."
+  (let* ((file (expand-file-name file))
+         (home (file-name-as-directory (expand-file-name "~")))
+         (root (ignore-errors
+                 (let ((default-directory (file-name-directory file)))
+                   (when-let* ((proj (project-current nil)))
+                     (file-name-as-directory
+                      (expand-file-name (project-root proj)))))))
+         (base (cond
+                ((and root (string-prefix-p root file)) root)
+                ((string-prefix-p home file) home)
+                (t nil)))
+         (base-label (cond
+                      ((and base root (equal base root))
+                       (let ((name (file-name-nondirectory
+                                    (directory-file-name root))))
+                         (if (string-empty-p name) "/" name)))
+                      ((equal base home) "~")
+                      (t "/"))))
+    (if base
+        (let ((acc base)
+              (segs (list (cons base-label base))))
+          (dolist (part (split-string (substring file (length base)) "/" t))
+            (setq acc (expand-file-name part acc))
+            (push (cons part acc) segs))
+          (nreverse segs))
+      (let ((acc "/")
+            (segs (list (cons "/" "/"))))
+        (dolist (part (split-string (substring file 1) "/" t))
+          (setq acc (expand-file-name part acc))
+          (push (cons part acc) segs))
+        (nreverse segs)))))
+
+(defun my/breadcrumb--segment (label face path &optional clickable)
+  "Propertize breadcrumb LABEL with FACE.
+PATH is used for the tooltip and, when CLICKABLE, for mouse navigation."
+  (apply #'propertize label
+         'face face
+         'help-echo (concat " " path)
+         (append (when clickable
+                   (list 'mouse-face 'highlight
+                         'local-map (my/breadcrumb--click-map path))))))
+
+(defun my/breadcrumb--render (segments)
+  "Render breadcrumb SEGMENTS into a header-line string."
+  (let ((sep (propertize " › " 'face 'my/breadcrumb-separator))
+        (last (car (last segments))))
+    (concat
+     (propertize " " 'face 'my/breadcrumb-dir)
+     (mapconcat
+      (lambda (seg)
+        (let ((label (car seg))
+              (path (cdr seg)))
+          (if (eq seg last)
+              (my/breadcrumb--segment label 'my/breadcrumb-file path)
+            (my/breadcrumb--segment label 'my/breadcrumb-dir path t))))
+      segments sep)
+     (propertize " " 'face 'my/breadcrumb-dir))))
+
+(defun my/breadcrumb--breakpoint-item ()
+  "Return a clickable header-line item to toggle a breakpoint."
+  (when (and (bound-and-true-p my/dap-ui-visible)
+             (derived-mode-p 'prog-mode))
+    (let ((map (make-sparse-keymap)))
+      (define-key map [header-line down-mouse-1] #'ignore)
+      (define-key map [header-line mouse-1]
+                  #'my/dap--header-toggle-breakpoint)
+      (concat
+       (propertize "   " 'face 'my/breadcrumb-dir)
+       (propertize " ● Toggle Breakpoint "
+                   'face 'my/dap-header-breakpoint-face
+                   'mouse-face 'my/dap-header-breakpoint-hover-face
+                   'local-map map
+                   'keymap map
+                   'pointer 'hand
+                   'help-echo "Toggle breakpoint on the current line")))))
+
+(defun my/breadcrumb-update ()
+  "Update the breadcrumb header line for the current file buffer."
+  (when (and buffer-file-name (not (minibufferp)))
+    (let ((segments (my/breadcrumb--components buffer-file-name)))
+      (setq-local header-line-format
+                  (when segments
+                    (concat (my/breadcrumb--render segments)
+                            (my/breadcrumb--breakpoint-item)))))))
+
+(add-hook 'find-file-hook #'my/breadcrumb-update)
+(add-hook 'after-save-hook #'my/breadcrumb-update)
+(add-hook 'after-change-major-mode-hook #'my/breadcrumb-update)
 
 ;; Per-buffer zoom with Ctrl-+ / Ctrl-= (in), Ctrl-- (out), and Ctrl-0 (reset)
 (setq text-scale-mode-step 1.08)
@@ -311,6 +439,9 @@
     (kbd "<leader> q c") #'desktop-clear
     (kbd "<leader> q q") #'save-buffers-kill-terminal
     (kbd "<leader> c l") #'eglot
+    (kbd "<leader> c d") #'my/dap-debug
+    (kbd "<leader> c q") #'my/dap-close-debugger
+    (kbd "<leader> c h") #'dap-hydra
     (kbd "<leader> c f") #'my/lsp-format)
 
   (which-key-add-key-based-replacements
@@ -328,6 +459,8 @@
     "SPC b k" "kill buffer"
     "SPC c"   "code/lsp"
     "SPC c a" "code actions"
+    "SPC c d" "start debugger"
+    "SPC c h" "debug commands (hydra)"
     "SPC c f" "format"
     "SPC c i" "inlay hints"
     "SPC c l" "start lsp"
@@ -376,7 +509,35 @@
     "SPC x s" "symbols outline"
     "SPC x S" "workspace symbols"
     "SPC x x" "buffer diagnostics"
-    "SPC x X" "project diagnostics"))
+    "SPC x X" "project diagnostics")
+
+  ;; dap-mode debugger controls (global prefix defined in the debugging section)
+  (which-key-add-key-based-replacements
+    "C-x C-a"   "debug (dap)"
+    "C-x C-a b" "toggle breakpoint"
+    "C-x C-a B" "remove all breakpoints"
+    "C-x C-a c" "continue"
+    "C-x C-a C" "conditional breakpoint"
+    "C-x C-a H" "hit-count breakpoint"
+    "C-x C-a L" "log breakpoint"
+    "C-x C-a n" "next / step over"
+    "C-x C-a s" "step into"
+    "C-x C-a o" "step out"
+    "C-x C-a r" "restart debug"
+    "C-x C-a q" "disconnect/quit"
+    "C-x C-a h" "debug commands (hydra)"
+    "C-x C-a i" "show debug panels"
+    "C-x C-a I" "hide debug panels"
+    "C-x C-a l" "locals / variables"
+    "C-x C-a e" "watch expressions"
+    "C-x C-a w" "add watch expression"
+    "C-x C-a S" "call stack / sessions"
+    "C-x C-a k" "breakpoints panel"
+    "C-x C-a R" "debug REPL"
+    "C-x C-a x" "evaluate expression"
+    "C-x C-a X" "evaluate symbol at point"
+    "C-x C-a t" "select thread"
+    "C-x C-a f" "select stack frame"))
 
 ;; Evil keybindings across built-in & third-party modes (dired, help, xref, eglot, flymake, corfu, etc.)
 (use-package evil-collection
@@ -662,6 +823,9 @@ With prefix arg (C-u), prompts for the directory to search."
     "SPC r m" "promote mod to dir"
     "SPC r /" "docstring dwim"))
 
+(use-package zig-mode
+  :mode ("\\.zig\\'" . zig-mode))
+
 (use-package treesit-auto
   :custom
   (treesit-auto-install 'prompt)
@@ -891,6 +1055,1026 @@ When PROJECT-P is non-nil, show project diagnostics; otherwise buffer diagnostic
   (my/setup-eglot-evil-keys)
   (with-eval-after-load 'evil-collection-eglot
     (my/setup-eglot-evil-keys)))
+
+;;; Debugging (dap-mode + dap-ui, VS Code-like mouse UI)
+;; Rust and C/C++ use CodeLLDB, located at dap-mode's standard extension path:
+;;   ~/.config/emacs/.extension/vscode/codelldb/extension/adapter/codelldb
+;; Zig uses GDB's built-in DAP adapter (`gdb -i dap`), because CodeLLDB/LLDB
+;; currently has no Zig type-system plugin and cannot show Zig locals.
+
+(defun my/dap-find-root (marker)
+  "Return the nearest absolute directory containing MARKER, or the project root."
+  (file-name-as-directory
+   (expand-file-name
+    (or (locate-dominating-file default-directory marker)
+        (ignore-errors (project-root (project-current nil)))
+        default-directory))))
+
+(defun my/dap--cargo-artifacts (directory command)
+  "Run cargo COMMAND in DIRECTORY and return its compiler artifacts."
+  (let ((default-directory directory)
+        (artifacts nil))
+    (dolist (line (split-string (shell-command-to-string command) "\n" t))
+      (when (string-prefix-p "{" line)
+        (ignore-errors
+          (let ((item (json-parse-string line :object-type 'alist
+                                              :array-type 'list)))
+            (when (equal (alist-get 'reason item) "compiler-artifact")
+              (push item artifacts))))))
+    (nreverse artifacts)))
+
+(defun my/dap-rust-configuration ()
+  "Return a CodeLLDB launch configuration for the current Cargo project.
+Debug the project's binary target when it has one; otherwise build and debug
+its test binary, which is how library crates are normally exercised."
+  (let* ((root (my/dap-find-root "Cargo.toml"))
+         (target-dir (expand-file-name "target" root))
+         (metadata (ignore-errors
+                     (json-parse-string
+                      (let ((default-directory root))
+                        (shell-command-to-string
+                         "cargo metadata --no-deps --format-version 1"))
+                      :object-type 'alist :array-type 'list)))
+         (bin-targets
+          (when metadata
+            (setq target-dir (or (alist-get 'target_directory metadata)
+                                 target-dir))
+            (seq-mapcat
+             (lambda (package)
+               (seq-filter
+                (lambda (target) (member "bin" (alist-get 'kind target)))
+                (alist-get 'targets package)))
+             (alist-get 'packages metadata))))
+         (debug-dir (expand-file-name "debug" target-dir))
+         (base (list :type "lldb"
+                     :request "launch"
+                     :cwd root
+                     :args []
+                     :terminal "console"
+                     :expressions "simple"
+                     :sourceLanguages ["rust"])))
+    (cond
+     (bin-targets
+      (let* ((names (mapcar (lambda (target) (alist-get 'name target))
+                            bin-targets))
+             (name (if (length= names 1)
+                       (car names)
+                     (completing-read "Cargo binary: " names nil t))))
+        (append (list :name "Rust (CodeLLDB)"
+                      :program (expand-file-name name debug-dir)
+                      :dap-compilation "cargo build"
+                      :dap-compilation-dir root)
+                base)))
+     (t
+      (let* ((artifacts (my/dap--cargo-artifacts
+                         root "cargo test --no-run --message-format=json"))
+             (tests (seq-filter
+                     (lambda (artifact)
+                       (stringp (alist-get 'executable artifact)))
+                     artifacts))
+             (candidates
+              (mapcar
+               (lambda (artifact)
+                 (let* ((target (alist-get 'target artifact))
+                        (name (alist-get 'name target))
+                        (kinds (alist-get 'kind target))
+                        (label (format "%s (%s tests)"
+                                       name (string-join kinds "/"))))
+                   (cons label (alist-get 'executable artifact))))
+               tests)))
+        (unless candidates
+          (user-error "No Rust binary or test target found"))
+        (let* ((label (if (length= candidates 1)
+                          (caar candidates)
+                        (completing-read "Cargo test target: "
+                                         (mapcar #'car candidates) nil t)))
+               (program (cdr (assoc label candidates))))
+          (append (list :name "Rust Tests (CodeLLDB)"
+                        :program program
+                        :dap-compilation "cargo test --no-run"
+                        :dap-compilation-dir root)
+                  base)))))))
+
+(defun my/dap-zig-program ()
+  "Return the debug binary path for the current Zig project."
+  (let* ((root (my/dap-find-root "build.zig"))
+         (bin-dir (expand-file-name "zig-out/bin" root))
+         (name (with-temp-buffer
+                 (insert-file-contents (expand-file-name "build.zig" root))
+                 (when (re-search-forward
+                        "\\.name[ \t]*=[ \t]*\"\\([^\"]+\\)\"" nil t)
+                   (match-string 1)))))
+    (expand-file-name (or name (read-string "Zig binary name: ")) bin-dir)))
+
+(defun my/dap-cc-program ()
+  "Find a native executable in the current project, or prompt for one."
+  (let* ((root (file-name-as-directory
+                (expand-file-name
+                 (or (ignore-errors (project-root (project-current nil)))
+                     default-directory))))
+         (dirs (list root
+                     (expand-file-name "build" root)
+                     (expand-file-name "cmake-build-debug" root)))
+         (candidates
+          (seq-mapcat
+           (lambda (dir)
+             (when (file-directory-p dir)
+               (seq-filter
+                (lambda (file)
+                  (and (file-executable-p file)
+                       (not (file-directory-p file))
+                       (not (string-match-p
+                             "\\.\\(so\\|a\\|o\\)\\(\\..*\\)?\\'" file))))
+                (directory-files dir t "\\`[^.]"))))
+           dirs)))
+    (cond
+     ((length= candidates 1) (car candidates))
+     (candidates (completing-read "Program: " candidates nil t))
+     (t (read-file-name "Program: " root)))))
+
+(defun my/dap-configurations ()
+  "Return project-specific CodeLLDB launch configurations for this buffer."
+  (cond
+   ((derived-mode-p 'rustic-mode 'rust-mode 'rust-ts-mode)
+    (let ((config (my/dap-rust-configuration)))
+      (when config
+        (list (cons (plist-get config :name) config)))))
+   ((derived-mode-p 'zig-mode 'zig-ts-mode)
+    (let* ((root (my/dap-find-root "build.zig"))
+           (program (my/dap-zig-program)))
+      (when program
+        (list
+         (cons "Zig (GDB)"
+               (list :type "gdb"
+                     :request "launch"
+                     :name "Zig (GDB)"
+                     :program program
+                     :cwd root
+                     :args []
+                     :dap-server-path '("gdb" "-i" "dap")
+                     :dap-compilation "zig build"
+                     :dap-compilation-dir root))))))
+   ((derived-mode-p 'c-mode 'c-ts-mode 'c++-mode 'c++-ts-mode)
+    (let* ((root (file-name-as-directory
+                  (expand-file-name
+                   (or (ignore-errors (project-root (project-current nil)))
+                       default-directory))))
+           (program (my/dap-cc-program)))
+      (when program
+        (list
+         (cons "C/C++ (CodeLLDB)"
+               (list :type "lldb"
+                     :request "launch"
+                     :name "C/C++ (CodeLLDB)"
+                     :program program
+                     :cwd root
+                     :args []
+                     :terminal "console"
+                     :expressions "simple"))))))))
+
+(defun my/dap--server-log-buffer-p (buffer)
+  "Return non-nil if BUFFER is a DAP adapter log buffer."
+  (with-current-buffer buffer
+    (derived-mode-p 'dap-server-log-mode)))
+
+(defvar my/dap--last-editor-window nil
+  "Most recently used editor window for debugger toolbar actions.")
+
+(defvar my/dap-toolbar-buffer " *dap-toolbar*"
+  "Buffer displayed in the debugger toolbar posframe.")
+
+(defun my/dap--main-frame (&optional frame)
+  "Return the top-level frame containing FRAME (default: selected frame)."
+  (let* ((f (or frame (selected-frame)))
+         (parent (frame-parameter f 'parent-frame)))
+    (while (and parent (frame-live-p parent))
+      (setq f parent
+            parent (frame-parameter f 'parent-frame)))
+    f))
+
+(defun my/dap--editor-window (&optional frame)
+  "Return a live non-side editor window in FRAME or the main frame.
+Prefer the selected editor window, then the most recently used
+editor window, then any window visiting a file."
+  (let* ((frame (my/dap--main-frame (or frame (selected-frame))))
+         (suitable
+          (lambda (win)
+            (and (window-live-p win)
+                 (eq (window-frame win) frame)
+                 (not (window-parameter win 'window-side))
+                 (not (window-minibuffer-p win))
+                 (not (my/dap--server-log-buffer-p (window-buffer win)))
+                 (not (string-prefix-p "*dap-ui"
+                                       (buffer-name (window-buffer win)))))))
+         (wins (window-list-1 nil 'all frame)))
+    (or (and (funcall suitable (selected-window)) (selected-window))
+        (and (window-live-p my/dap--last-editor-window)
+             (funcall suitable my/dap--last-editor-window)
+             my/dap--last-editor-window)
+        (seq-find (lambda (win)
+                    (and (funcall suitable win)
+                         (buffer-file-name (window-buffer win))))
+                  wins)
+        (seq-find suitable wins)
+        (frame-first-window frame))))
+
+(defun my/dap--focus-editor-window (&optional window)
+  "Select WINDOW (or the main editor window) and return it."
+  (let* ((win (or (and (window-live-p window) window)
+                  (my/dap--editor-window)))
+         (frame (and (window-live-p win) (window-frame win))))
+    (when (and frame (frame-live-p frame))
+      (select-frame frame))
+    (when (window-live-p win)
+      (select-window win 'norecord)
+      (when (buffer-file-name (window-buffer win))
+        (setq my/dap--last-editor-window win)))
+    win))
+
+(defun my/dap--refresh-editor-headers ()
+  "Redraw breadcrumb and breakpoint header lines in file buffers."
+  (when (fboundp 'my/breadcrumb-update)
+    (dolist (buf (buffer-list))
+      (with-current-buffer buf
+        (when (and buffer-file-name
+                   (derived-mode-p 'prog-mode))
+          (my/breadcrumb-update))))
+    (force-mode-line-update t)))
+
+(defun my/dap--apply-breakpoint-visuals (&rest _)
+  "Make breakpoints clearly visible with a red fringe dot and line tint."
+  (when (fboundp 'define-fringe-bitmap)
+    (define-fringe-bitmap 'breakpoint
+      (vector #b00111100 #b01111110 #b11111111 #b11111111
+              #b11111111 #b11111111 #b01111110 #b00111100)))
+  (unless (facep 'breakpoint-disabled)
+    (custom-declare-face 'breakpoint-disabled
+                         '((t (:foreground "#ffb347" :weight bold)))
+                         "Face for unverified breakpoint icons in the fringe."))
+  (set-face-attribute 'dap-ui-verified-breakpoint-face nil
+                      :background "#3d1515")
+  (set-face-attribute 'dap-ui-pending-breakpoint-face nil
+                      :background "#352810")
+  (set-face-attribute 'dap-ui-breakpoint-verified-fringe nil
+                      :foreground "#ff4d4d" :weight 'bold)
+  (set-face-attribute 'breakpoint-disabled nil
+                      :foreground "#ffb347" :weight 'bold))
+
+(defun my/dap--remove-builtin-refresh-hooks (&rest _)
+  "Remove dap-ui's built-in panel refresh hooks.
+The UI schedules one expanded re-render itself; dap-ui's partial
+refreshes race asynchronous Treemacs updates and collapse the trees."
+  (dolist (fn '(dap-ui-sessions--refresh
+                dap-ui-locals--refresh-schedule
+                dap-ui-expressions--refresh-schedule))
+    (dolist (hook '(dap-terminated-hook
+                    dap-session-changed-hook
+                    dap-continue-hook
+                    dap-stack-frame-changed-hook))
+      (remove-hook hook fn))))
+
+(defun my/dap--guard-treemacs-expand (fn btn ext &rest args)
+  "Skip stale asynchronous Treemacs expansions from an old render."
+  (unless (and (markerp btn)
+               (let ((buf (marker-buffer btn)))
+                 (or (not (buffer-live-p buf))
+                     (with-current-buffer buf
+                       (let ((pos (marker-position btn)))
+                         (or (< pos (point-min))
+                             (> pos (point-max))
+                             (not (eq (get-text-property pos :state)
+                                      (treemacs-extension->get ext :closed-state)))))))))
+    (apply fn btn ext args)))
+
+(defun my/dap--reset-treemacs-cache (&rest _)
+  "Clear Treemacs' global async expansion cache before a render.
+The cache is keyed only by tree path and persists across buffer
+redraws, so DAP panels would otherwise reuse stale variable references
+after continuing and collapse the Locals tree."
+  (when (boundp 'treemacs--async-update-cache)
+    (clrhash (symbol-value 'treemacs--async-update-cache)))
+  (when (boundp 'treemacs--async-update-count)
+    (clrhash (symbol-value 'treemacs--async-update-count))))
+
+(defun my/dap--treemacs-open-paths (buffer)
+  "Return the paths of expanded nodes in treemacs BUFFER."
+  (when (buffer-live-p (get-buffer buffer))
+    (with-current-buffer buffer
+      (save-excursion
+        (goto-char (point-min))
+        (let ((btn (point))
+              paths)
+          (while (setf btn (next-button btn))
+            (when (treemacs-is-node-expanded? btn)
+              (push (copy-tree (treemacs-button-get btn :path)) paths)))
+          (nreverse paths))))))
+
+(defun my/dap--treemacs-restore-open-paths (buffer paths)
+  "Re-expand previously expanded node PATHS in treemacs BUFFER."
+  (when (and paths (buffer-live-p (get-buffer buffer)))
+    (with-current-buffer buffer
+      (save-excursion
+        (dolist (path paths)
+          (when-let ((pos (ignore-errors (treemacs-goto-node path))))
+            (goto-char pos)
+            (when-let ((btn (treemacs-node-at-point)))
+              (when (treemacs-is-node-collapsed? btn)
+                (ignore-errors (treemacs-expand-extension-node))))))))))
+
+(defun my/dap--valid-breakpoint-buffers ()
+  "Return buffers that have live markers behind their breakpoints.
+Persisted breakpoints loaded before a file is visited can lack markers;
+do not let that crash session cleanup."
+  (let (buffers)
+    (maphash (lambda (_file breakpoints)
+               (dolist (bp breakpoints)
+                 (let ((marker (plist-get bp :marker)))
+                   (when (markerp marker)
+                     (when-let ((buf (marker-buffer marker)))
+                       (cl-pushnew buf buffers))))))
+             (dap--get-breakpoints))
+    buffers))
+
+(defun my/dap--restore-breakpoints-in-buffer (&optional buffer)
+  "Attach live markers to persisted breakpoints for BUFFER."
+  (let ((buf (or buffer (current-buffer))))
+    (when (and (buffer-live-p buf)
+               (buffer-file-name buf)
+               (bound-and-true-p dap-mode)
+               (fboundp 'dap--get-breakpoints))
+      (when-let ((breakpoints (gethash (buffer-file-name buf)
+                                       (dap--get-breakpoints))))
+        (dap--set-breakpoints-in-file (buffer-file-name buf) breakpoints)))))
+
+(defface my/dap-panel-title-face
+  '((t (:foreground "#cccccc" :weight bold)))
+  "Face for debugger panel titles."
+  :group 'dap)
+
+(defface my/dap-header-button-face
+  '((t (:background "#2f3b4a" :foreground "#ffffff"
+        :box (:line-width 1 :color "#5b7fa6") :weight bold)))
+  "Face for clickable debugger buttons in header lines."
+  :group 'dap)
+
+(defface my/dap-header-button-hover-face
+  '((t (:background "#0e639c" :foreground "#ffffff"
+        :box (:line-width 1 :color "#1177bb") :weight bold)))
+  "Hover face for clickable debugger header buttons."
+  :group 'dap)
+
+(defface my/dap-header-breakpoint-face
+  '((t (:background "#7a1f1f" :foreground "#ffffff"
+        :box (:line-width 1 :color "#e05252") :weight bold)))
+  "Face for the clickable breakpoint button in header lines."
+  :group 'dap)
+
+(defface my/dap-header-breakpoint-hover-face
+  '((t (:background "#c0392b" :foreground "#ffffff"
+        :box (:line-width 1 :color "#ff7777") :weight bold)))
+  "Hover face for the clickable breakpoint header button."
+  :group 'dap)
+
+(defface my/dap-toolbar-status-face
+  '((t (:foreground "#dcdcaa" :weight bold)))
+  "Face for debugger status text in the toolbar."
+  :group 'dap)
+
+(defface my/dap-toolbar-button-face
+  '((t (:background "#333337" :foreground "#ffffff"
+        :box (:line-width 1 :color "#5a5a5f") :weight bold)))
+  "Face for enabled debugger toolbar buttons."
+  :group 'dap)
+
+(defface my/dap-toolbar-button-hover-face
+  '((t (:background "#0e639c" :foreground "#ffffff"
+        :box (:line-width 1 :color "#1177bb") :weight bold)))
+  "Hover face for debugger toolbar buttons."
+  :group 'dap)
+
+(defface my/dap-toolbar-button-disabled-face
+  '((t (:background "#2b2b2e" :foreground "#6b6b70"
+        :box (:line-width 1 :color "#3a3a3d"))))
+  "Face for disabled debugger toolbar buttons."
+  :group 'dap)
+
+(defface my/dap-toolbar-breakpoint-face
+  '((t (:background "#7a1f1f" :foreground "#ffffff"
+        :box (:line-width 1 :color "#d64545") :weight bold)))
+  "Face for the breakpoint button in the debugger toolbar."
+  :group 'dap)
+
+(defface my/dap-toolbar-breakpoint-hover-face
+  '((t (:background "#b52b2b" :foreground "#ffffff"
+        :box (:line-width 1 :color "#ff6b6b") :weight bold)))
+  "Hover face for the toolbar breakpoint button."
+  :group 'dap)
+
+(defun my/dap--header-button (label command face hover-face help)
+  "Return clickable header-line text LABEL that runs COMMAND."
+  (let ((map (make-sparse-keymap)))
+    (define-key map [header-line down-mouse-1] #'ignore)
+    (define-key map [header-line mouse-1]
+                (lambda (event)
+                  (interactive "e")
+                  (let* ((posn (event-start event))
+                         (win (and posn (posn-window posn))))
+                    (if (window-live-p win)
+                        (with-selected-window win
+                          (call-interactively command))
+                      (call-interactively command)))))
+    (propertize (concat " " label " ")
+                'face face
+                'mouse-face hover-face
+                'local-map map
+                'keymap map
+                'pointer 'hand
+                'help-echo help)))
+
+(defun my/dap--header-toggle-breakpoint (event)
+  "Toggle a breakpoint in the editor window where EVENT was clicked."
+  (interactive "e")
+  (let* ((posn (event-start event))
+         (win (and posn (posn-window posn))))
+    (if (window-live-p win)
+        (my/dap-toggle-breakpoint win)
+      (my/dap-toggle-breakpoint))))
+
+(defun my/dap--setup-breakpoints-panel (&rest _)
+  "Install the action header in the breakpoints panel."
+  (when (get-buffer dap-ui--breakpoints-buffer)
+    (with-current-buffer dap-ui--breakpoints-buffer
+      (setq-local header-line-format
+                  (concat
+                   (propertize " Breakpoints " 'face 'my/dap-panel-title-face)
+                   (my/dap--header-button
+                    "● Toggle Breakpoint"
+                    #'my/dap-toggle-breakpoint
+                    'my/dap-header-breakpoint-face
+                    'my/dap-header-breakpoint-hover-face
+                    "Toggle a breakpoint on the current editor line")
+                   (my/dap--header-button
+                    "✕ Clear All"
+                    #'my/dap-clear-breakpoints
+                    'my/dap-header-button-face
+                    'my/dap-header-button-hover-face
+                    "Remove all breakpoints")))
+      (force-mode-line-update))))
+
+(defun my/dap--setup-sessions-panel (&rest _)
+  "Install session control buttons in the debug sessions panel header."
+  (when (get-buffer dap-ui--sessions-buffer)
+    (with-current-buffer dap-ui--sessions-buffer
+      (setq-local header-line-format
+                  (concat
+                   (propertize " Sessions " 'face 'my/dap-panel-title-face)
+                   (my/dap--header-button
+                    "■ Stop"
+                    #'my/dap-stop-session
+                    'my/dap-header-button-face
+                    'my/dap-header-button-hover-face
+                    "Stop and close the current debug session")
+                   (my/dap--header-button
+                    "✕ Close"
+                    #'my/dap-close-debugger
+                    'my/dap-header-breakpoint-face
+                    'my/dap-header-breakpoint-hover-face
+                    "Stop all sessions and close the debugger UI")))
+      (force-mode-line-update))))
+
+(defun my/dap--refresh-breakpoints-panel ()
+  "Re-render the breakpoints panel when it is open."
+  (when (and (fboundp 'dap-ui-breakpoints--refresh)
+             (get-buffer dap-ui--breakpoints-buffer))
+    (dap-ui-breakpoints--refresh)
+    (my/dap--setup-breakpoints-panel)))
+
+(defun my/dap--after-breakpoint-change ()
+  "Refresh header lines, toolbar and breakpoints panel."
+  (my/dap--refresh-editor-headers)
+  (my/dap-toolbar--update)
+  (my/dap--refresh-breakpoints-panel))
+
+(defun my/dap-toggle-breakpoint (&optional window)
+  "Toggle a breakpoint on the current line of the target editor window.
+WINDOW defaults to the main editor window when called from the
+debugger toolbar or side panels."
+  (interactive)
+  (let* ((win (or (and (window-live-p window) window)
+                  (my/dap--editor-window)))
+         (buf (and (window-live-p win) (window-buffer win))))
+    (unless (and buf (buffer-file-name buf))
+      (user-error "No file-visiting editor buffer for a breakpoint"))
+    (with-selected-window win
+      (dap-breakpoint-toggle))
+    (my/dap--focus-editor-window win)
+    (my/dap--after-breakpoint-change)))
+
+(defun my/dap-clear-breakpoints ()
+  "Remove all breakpoints and refresh the debugger UI."
+  (interactive)
+  (dap-breakpoint-delete-all)
+  (my/dap--after-breakpoint-change))
+
+(defun my/dap--any-session-running-p ()
+  "Return non-nil when at least one live debug session exists."
+  (seq-some #'dap--session-running (dap--get-sessions)))
+
+(defun my/dap--force-delete-session (session)
+  "Terminate SESSION, remove it from the session list and clean up.
+Unlike the stock `dap-delete-session', this actually disconnects and
+removes a running session instead of leaving it behind."
+  (interactive (list (dap--cur-session-or-die)))
+  (when session
+    (when (dap--session-running session)
+      (with-timeout (1 nil)
+        (ignore-errors
+          (dap-request session "disconnect" :restart :json-false)))
+      (when (dap--session-running session)
+        (ignore-errors
+          (when-let ((proc (dap--debug-session-program-proc session)))
+            (when (process-live-p proc)
+              (kill-process proc))))
+        (ignore-errors
+          (dap--mark-session-as-terminated session))))
+    (let ((sessions (copy-sequence (dap--get-sessions))))
+      (when (memq session sessions)
+        (dap--set-sessions (delq session sessions))))
+    (when (eq (dap--cur-session) session)
+      (dap--switch-to-session (car (dap--get-sessions))))
+    (when-let ((buf (dap--debug-session-output-buffer session)))
+      (when (buffer-live-p buf)
+        (when-let ((win (get-buffer-window buf t)))
+          (ignore-errors (delete-window win)))
+        (ignore-errors (kill-buffer buf))))
+    (dap--refresh-breakpoints)
+    (unless (my/dap--any-session-running-p)
+      (my/dap-hide-ui))
+    session))
+
+(defun my/dap-stop-session ()
+  "Stop and remove the current debug session."
+  (interactive)
+  (let ((session (dap--cur-session)))
+    (if session
+        (my/dap--force-delete-session session)
+      (my/dap-hide-ui))))
+
+(defun my/dap-close-debugger ()
+  "Stop all debug sessions and remove the debugger UI and toolbar."
+  (interactive)
+  (dolist (session (copy-sequence (dap--get-sessions)))
+    (my/dap--force-delete-session session))
+  (when (timerp my/dap-ui-refresh-timer)
+    (cancel-timer my/dap-ui-refresh-timer)
+    (setq my/dap-ui-refresh-timer nil))
+  (my/dap-hide-ui))
+
+(defun my/dap--maybe-close-ui-when-idle (&rest _)
+  "Hide the debugger UI when no live debug sessions remain."
+  (unless (my/dap--any-session-running-p)
+    (my/dap-hide-ui)))
+
+(defun my/dap-toolbar-call (command)
+  "Invoke COMMAND from the toolbar and return focus to the editor."
+  (unwind-protect
+      (condition-case err
+          (call-interactively command)
+        (user-error (message "%s" (error-message-string err)))
+        (error (message "Debugger: %s" (error-message-string err))))
+    (my/dap--focus-editor-window)
+    (my/dap-toolbar--update)))
+
+(defun my/dap-toolbar-continue ()
+  "Continue the debug session."
+  (interactive)
+  (my/dap-toolbar-call #'dap-continue))
+
+(defun my/dap-toolbar-step-over ()
+  "Step over the current statement."
+  (interactive)
+  (my/dap-toolbar-call #'dap-next))
+
+(defun my/dap-toolbar-step-into ()
+  "Step into the called function."
+  (interactive)
+  (my/dap-toolbar-call #'dap-step-in))
+
+(defun my/dap-toolbar-step-out ()
+  "Step out of the current function."
+  (interactive)
+  (my/dap-toolbar-call #'dap-step-out))
+
+(defun my/dap-toolbar-restart ()
+  "Restart the debugged program."
+  (interactive)
+  (my/dap-toolbar-call #'dap-debug-restart))
+
+(defun my/dap-toolbar-stop ()
+  "Stop and close the debug session."
+  (interactive)
+  (my/dap-toolbar-call #'my/dap-stop-session))
+
+(defun my/dap-toolbar-close ()
+  "Close the debug session and remove the debugger UI."
+  (interactive)
+  (my/dap-toolbar-call #'my/dap-close-debugger))
+
+(defun my/dap-toolbar--button (label command enabled &optional face hover help)
+  "Return a clickable toolbar button string for LABEL.
+COMMAND is invoked when ENABLED is non-nil."
+  (if enabled
+      (let ((map (make-sparse-keymap)))
+        (define-key map [down-mouse-1] #'ignore)
+        (define-key map [mouse-1] command)
+        (propertize (concat " " label " ")
+                    'face (or face 'my/dap-toolbar-button-face)
+                    'mouse-face (or hover 'my/dap-toolbar-button-hover-face)
+                    'local-map map
+                    'keymap map
+                    'pointer 'hand
+                    'help-echo (or help label)))
+    (propertize (concat " " label " ")
+                'face 'my/dap-toolbar-button-disabled-face
+                'pointer 'arrow
+                'help-echo (or help label))))
+
+(defun my/dap-toolbar--status (session running frame stopped state)
+  "Describe the current debugger session for the toolbar."
+  (cond
+   ((not session) "No debug session")
+   ((eq state 'pending) "Starting")
+   ((eq state 'failed) "Session failed")
+   ((and running frame stopped)
+    (let* ((source (gethash "source" frame))
+           (path (and source (gethash "path" source)))
+           (line (gethash "line" frame)))
+      (format "Paused%s%s"
+              (if path (concat " " (file-name-nondirectory path)) "")
+              (if line (format ":%s" line) ""))))
+   (running "Running")
+   ((eq state 'terminated) "Session ended")
+   (t "Not running")))
+
+(defun my/dap-toolbar--content ()
+  "Build the labeled debugger toolbar string."
+  (let* ((session (and (fboundp 'dap--cur-session) (dap--cur-session)))
+         (state (and session (dap--debug-session-state session)))
+         (running (and session (dap--session-running session)))
+         (frame (and running (dap--debug-session-active-frame session)))
+         (stopped (and running frame
+                       (dap--debug-session-thread-id session)))
+         (status (my/dap-toolbar--status session running frame stopped state)))
+    (concat
+     " "
+     (propertize status 'face 'my/dap-toolbar-status-face)
+     "  "
+     (my/dap-toolbar--button "▶ Continue" #'my/dap-toolbar-continue stopped
+                             nil nil "Continue execution")
+     " "
+     (my/dap-toolbar--button "↷ Step Over" #'my/dap-toolbar-step-over stopped
+                             nil nil "Step over")
+     " "
+     (my/dap-toolbar--button "↓ Step Into" #'my/dap-toolbar-step-into stopped
+                             nil nil "Step into")
+     " "
+     (my/dap-toolbar--button "↑ Step Out" #'my/dap-toolbar-step-out stopped
+                             nil nil "Step out")
+     "  "
+     (my/dap-toolbar--button "⟳ Restart" #'my/dap-toolbar-restart session
+                             nil nil "Restart debug session")
+     " "
+     (my/dap-toolbar--button "■ Stop" #'my/dap-toolbar-stop running
+                             nil nil "Stop and close current debug session")
+     " "
+     (my/dap-toolbar--button "✕ Close" #'my/dap-toolbar-close t
+                             nil nil "Stop all sessions and close debugger UI")
+     "   "
+     (my/dap-toolbar--button "● Toggle Breakpoint"
+                             #'my/dap-toggle-breakpoint t
+                             'my/dap-toolbar-breakpoint-face
+                             'my/dap-toolbar-breakpoint-hover-face
+                             "Toggle breakpoint on the current editor line")
+     " "
+     (my/dap-toolbar--button "✕ Clear Breakpoints"
+                             #'my/dap-clear-breakpoints t
+                             nil nil "Remove all breakpoints")
+     " ")))
+
+(defun my/dap-toolbar-poshandler (info)
+  "Place the debugger toolbar centered below the editor header line."
+  (let* ((frame-width (or (plist-get info :parent-frame-width) 0))
+         (posframe-width (or (plist-get info :posframe-width) 0))
+         (header (or (plist-get info :header-line-height) 0))
+         (tab-line (or (plist-get info :tab-line-height) 0)))
+    (cons (max 0 (/ (- frame-width posframe-width) 2))
+          (+ header tab-line 4))))
+
+(defun my/dap-toolbar--hide ()
+  "Hide the labeled debugger toolbar posframe."
+  (when (and (fboundp 'posframe-hide)
+             (get-buffer my/dap-toolbar-buffer))
+    (ignore-errors (posframe-hide my/dap-toolbar-buffer))))
+
+(defun my/dap-toolbar--update (&rest _)
+  "Show or update the labeled debugger toolbar when the UI is visible."
+  (when (and (bound-and-true-p my/dap-ui-visible)
+             (display-graphic-p)
+             (fboundp 'posframe-show))
+    (let* ((main-frame (my/dap--main-frame))
+           (editor-win (my/dap--editor-window main-frame))
+           (old-frame (selected-frame))
+           (old-win (selected-window)))
+      (when (and (frame-live-p main-frame)
+                 (window-live-p editor-win))
+        (when (not (eq old-frame main-frame))
+          (select-frame main-frame))
+        (select-window editor-win 'norecord)
+        (posframe-show my/dap-toolbar-buffer
+                       :string (my/dap-toolbar--content)
+                       :poshandler #'my/dap-toolbar-poshandler
+                       :internal-border-width 1
+                       :internal-border-color "#007acc"
+                       :background-color "#252526"
+                       :accept-focus nil
+                       :lines-truncate t)
+        (cond
+         ((eq old-frame main-frame)
+          (when (window-live-p old-win)
+            (select-window old-win 'norecord)))
+         ((and (frame-live-p old-frame)
+               (not (frame-parameter old-frame 'parent-frame)))
+          (select-frame old-frame)))))))
+
+(defun my/dap-show-ui (&rest _)
+  "Open the VS Code-style debugger panels immediately.
+Works both before and during a debug session; leaves focus in the
+editor window that was selected before."
+  (interactive)
+  (setq my/dap-ui-visible t)
+  (let ((origin (my/dap--editor-window)))
+    (dolist (panel '((dap-ui-locals . dap-ui--locals-buffer)
+                     (dap-ui-expressions . dap-ui--expressions-buffer)
+                     (dap-ui-sessions . dap-ui--sessions-buffer)
+                     (dap-ui-breakpoints . dap-ui--breakpoints-buffer)))
+      (when (and (fboundp (car panel))
+                 (not (get-buffer-window (symbol-value (cdr panel)) t)))
+        (funcall (car panel))))
+    (my/dap--remove-builtin-refresh-hooks)
+    ;; The adapter log is not part of the debugger UI; debug output belongs
+    ;; in the bottom output window instead.
+    (dolist (win (window-list nil 'nomini))
+      (when (and (not (window-parameter win 'window-side))
+                 (my/dap--server-log-buffer-p (window-buffer win)))
+        (delete-window win)))
+    (my/dap--setup-breakpoints-panel)
+    (my/dap--setup-sessions-panel)
+    (my/dap--refresh-editor-headers)
+    (when (window-live-p origin)
+      (my/dap--focus-editor-window origin))
+    (my/dap-toolbar--update)))
+
+(defun my/dap--dap-buffer-p (buffer)
+  "Return non-nil if BUFFER is one of the debugger UI buffers."
+  (or (member (buffer-name buffer)
+              (list dap-ui--sessions-buffer
+                    dap-ui--locals-buffer
+                    dap-ui--breakpoints-buffer
+                    dap-ui--expressions-buffer
+                    dap-ui--repl-buffer
+                    dap-ui--debug-window-buffer))
+      (my/dap--server-log-buffer-p buffer)
+      (seq-some (lambda (session)
+                  (eq buffer (dap--debug-session-output-buffer session)))
+                (dap--get-sessions))))
+
+(defun my/dap-hide-ui ()
+  "Hide the DAP side panels, output window and toolbar."
+  (interactive)
+  (setq my/dap-ui-visible nil)
+  (when (timerp my/dap-ui-refresh-timer)
+    (cancel-timer my/dap-ui-refresh-timer)
+    (setq my/dap-ui-refresh-timer nil))
+  (let ((origin (my/dap--editor-window)))
+    (dolist (win (window-list nil 'nomini))
+      (when (and (window-live-p win)
+                 (my/dap--dap-buffer-p (window-buffer win)))
+        (ignore-errors (delete-window win))))
+    (when (window-live-p origin)
+      (my/dap--focus-editor-window origin)))
+  (my/dap-toolbar--hide)
+  (my/dap--refresh-editor-headers))
+
+(defun my/dap-debug ()
+  "Open the debugger UI and start debugging the current project.
+If more than one configuration is available, prompt for one."
+  (interactive)
+  (dolist (session (copy-sequence (dap--get-sessions)))
+    (unless (dap--session-running session)
+      (my/dap--force-delete-session session)))
+  (my/dap-show-ui)
+  (let ((configs (my/dap-configurations)))
+    (cond
+     ((length= configs 1)
+      (dap-debug (copy-tree (cdr (car configs)))))
+     (t (call-interactively #'dap-debug)))))
+
+;; Mouse hover values in plain programming buffers (eglot users do not run
+;; lsp-mode, so dap-tooltip-mode's lsp-mode-map binding would never activate).
+(defvar my/dap-hover-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mouse-movement] #'dap-tooltip-mouse-motion)
+    map))
+
+(define-minor-mode my/dap-hover-mode
+  "Show DAP value tooltips when hovering identifiers in this buffer.
+Also gives `dap-mode-map' priority over `flymake-mode-map' for fringe/margin
+clicks, so clicking the fringe toggles a breakpoint."
+  :init-value nil
+  :lighter nil
+  :keymap my/dap-hover-mode-map
+  (if my/dap-hover-mode
+      (progn
+        (setq-local track-mouse t)
+        (when (boundp 'dap-mode-map)
+          (setq-local minor-mode-overriding-map-alist
+                      (cons (cons 'dap-mode dap-mode-map)
+                            (assq-delete-all 'dap-mode
+                                             minor-mode-overriding-map-alist)))))
+    (kill-local-variable 'track-mouse)
+    (when (boundp 'dap-mode-map)
+      (setq-local minor-mode-overriding-map-alist
+                  (assq-delete-all 'dap-mode minor-mode-overriding-map-alist)))))
+
+(add-hook 'prog-mode-hook #'my/dap-hover-mode)
+
+(defvar my/dap-ui-refresh-timer nil
+  "Debounce timer for re-rendering DAP panels after a stop/frame change.")
+
+(defun my/dap-ui-refresh-now ()
+  "Re-render the DAP side panels with the configured tree expansion."
+  (when (and (bound-and-true-p my/dap-ui-visible)
+             (or (get-buffer dap-ui--locals-buffer)
+                 (get-buffer dap-ui--sessions-buffer)
+                 (get-buffer dap-ui--expressions-buffer)))
+    (save-window-excursion
+      (let* ((session (and (fboundp 'dap--cur-session) (dap--cur-session)))
+             (running (and session (dap--session-running session)))
+             (frame (and running (dap--debug-session-active-frame session))))
+        (when (get-buffer dap-ui--locals-buffer)
+          (cond
+           ;; Only redraw locals for a stopped frame.  While running, keep
+           ;; the last tree visible rather than replacing it with an empty
+           ;; placeholder (which collapsed the Locals panel on every Continue).
+           ((and running frame)
+            (condition-case err
+                (let ((open-paths (my/dap--treemacs-open-paths
+                                   dap-ui--locals-buffer)))
+                  (lsp-treemacs-render
+                   (dap-ui-locals-get-data)
+                   " Locals " dap-ui-locals-expand-depth
+                   dap-ui--locals-buffer)
+                  (my/dap--treemacs-restore-open-paths
+                   dap-ui--locals-buffer open-paths))
+              (error
+               (message "Locals refresh failed: %s" (error-message-string err)))))
+           ((not running)
+            (ignore-errors
+              (lsp-treemacs-render
+               '((:label "Nothing to display..." :key "empty" :icon :empty))
+               " Locals " nil
+               dap-ui--locals-buffer)))))
+        (when (get-buffer dap-ui--expressions-buffer)
+          (condition-case err
+              (dap-ui-expressions-refresh)
+            (error
+             (message "Expressions refresh failed: %s" (error-message-string err)))))
+        (when (get-buffer dap-ui--sessions-buffer)
+          (condition-case err
+              (let ((tree (dap-ui--sessions-tree)))
+                (lsp-treemacs-render
+                 tree
+                 " Debug Sessions " dap-ui-sessions-expand-depth
+                 dap-ui--sessions-buffer
+                 '(["Delete All Sessions" dap-delete-all-sessions]))
+                (with-current-buffer dap-ui--sessions-buffer
+                  (dap-ui-sessions-mode 1)))
+            (error
+             (message "Sessions refresh failed: %s" (error-message-string err))))
+          (my/dap--setup-sessions-panel))))))
+
+(defun my/dap-ui-refresh-frame (&rest _)
+  "Schedule an expanded panel re-render after DAP state changes."
+  (when (and (bound-and-true-p my/dap-ui-visible)
+             (or (get-buffer dap-ui--locals-buffer)
+                 (get-buffer dap-ui--sessions-buffer)
+                 (get-buffer dap-ui--expressions-buffer)))
+    (when (timerp my/dap-ui-refresh-timer)
+      (cancel-timer my/dap-ui-refresh-timer))
+    (setq my/dap-ui-refresh-timer
+          (run-with-idle-timer 0.15 nil #'my/dap-ui-refresh-now))))
+
+(use-package dap-mode
+  :custom
+  (dap-auto-configure-features
+   '(sessions locals breakpoints expressions tooltip))
+  (dap-ui-locals-expand-depth 2)
+  (dap-ui-expressions-expand-depth 1)
+  (dap-ui-sessions-expand-depth 3)
+  :config
+  (require 'dap-codelldb)
+  (require 'dap-gdb)
+  (require 'dap-ui)
+  (require 'dap-mouse)
+  (require 'dap-hydra)
+  ;; Make the built-in breakpoint overlay render as a bright red dot and
+  ;; tint the breakpoint line, and disable the old tiny icon-only toolbar.
+  (my/dap--apply-breakpoint-visuals)
+  (add-hook 'enable-theme-functions #'my/dap--apply-breakpoint-visuals)
+  (dap-ui-controls-mode -1)
+  (setq dap-ui-buffer-configurations
+        `((,dap-ui--locals-buffer . ((side . right) (slot . 1) (window-width . 0.25)))
+          (,dap-ui--expressions-buffer . ((side . right) (slot . 2) (window-width . 0.25)))
+          (,dap-ui--sessions-buffer . ((side . right) (slot . 3) (window-width . 0.25)))
+          (,dap-ui--breakpoints-buffer . ((side . left) (slot . 2) (window-width . 35)))
+          (,dap-ui--debug-window-buffer . ((side . bottom) (slot . 3) (window-width . 0.20)))
+          (,dap-ui--repl-buffer . ((side . bottom) (slot . 1) (window-height . 0.35)))))
+  (add-to-list 'display-buffer-alist
+               '((derived-mode . dap-server-log-mode)
+                 display-buffer-no-window
+                 (allow-no-window . t)))
+  (add-to-list 'dap-launch-configuration-providers #'my/dap-configurations)
+  ;; Ignore callbacks from stale Treemacs nodes after an expanded redraw.
+  (advice-add 'treemacs--do-expand-extension-node
+              :around #'my/dap--guard-treemacs-expand)
+  ;; Never reuse Treemacs' path-keyed async cache across panel redraws.
+  (advice-add 'lsp-treemacs-render :before #'my/dap--reset-treemacs-cache)
+  ;; Replace the stock session deletion (which leaks running sessions).
+  (advice-add 'dap-delete-session :override #'my/dap--force-delete-session)
+  (advice-add 'dap--buffers-w-breakpoints :override
+              #'my/dap--valid-breakpoint-buffers)
+  (add-hook 'find-file-hook #'my/dap--restore-breakpoints-in-buffer)
+  (dolist (buf (buffer-list))
+    (my/dap--restore-breakpoints-in-buffer buf))
+  ;; Any direct call to a dap-ui panel command re-adds dap-ui's own refresh
+  ;; hooks; remove them again so our expanded renderer is the only refresher.
+  (dolist (fn '(dap-ui-sessions dap-ui-locals dap-ui-expressions))
+    (advice-add fn :after #'my/dap--remove-builtin-refresh-hooks))
+  (advice-add 'dap-ui-sessions :after #'my/dap--setup-sessions-panel)
+  (advice-add 'dap-ui-sessions--refresh :after #'my/dap--setup-sessions-panel)
+  (advice-add 'dap-ui-breakpoints--refresh
+              :after #'my/dap--setup-breakpoints-panel)
+
+  (dap-auto-configure-mode 1)
+  ;; Open the full debugger UI as soon as a session is created and hide it
+  ;; automatically when the last session ends or is closed.
+  (dap-ui-many-windows-mode -1)
+  (add-hook 'dap-session-created-hook #'my/dap-show-ui)
+  (dolist (hook '(dap-session-changed-hook
+                  dap-stopped-hook
+                  dap-continue-hook
+                  dap-stack-frame-changed-hook
+                  dap-terminated-hook))
+    (add-hook hook #'my/dap-ui-refresh-frame)
+    (add-hook hook #'my/dap-toolbar--update))
+  (add-hook 'dap-terminated-hook #'my/dap--maybe-close-ui-when-idle)
+  (when (display-graphic-p)
+    (tooltip-mode 1))
+  (dap-tooltip-mode 1)
+
+  ;; Prefix keymap for stepping, inspection and breakpoints.
+  (defvar my/dap-map
+    (let ((map (make-sparse-keymap)))
+      (define-key map (kbd "b") #'dap-breakpoint-toggle)
+      (define-key map (kbd "B") #'dap-breakpoint-delete-all)
+      (define-key map (kbd "C") #'dap-breakpoint-condition)
+      (define-key map (kbd "H") #'dap-breakpoint-hit-condition)
+      (define-key map (kbd "L") #'dap-breakpoint-log-message)
+      (define-key map (kbd "c") #'dap-continue)
+      (define-key map (kbd "n") #'dap-next)
+      (define-key map (kbd "s") #'dap-step-in)
+      (define-key map (kbd "o") #'dap-step-out)
+      (define-key map (kbd "r") #'dap-debug-restart)
+      (define-key map (kbd "q") #'my/dap-stop-session)
+      (define-key map (kbd "Q") #'my/dap-close-debugger)
+      (define-key map (kbd "h") #'dap-hydra)
+      (define-key map (kbd "i") #'my/dap-show-ui)
+      (define-key map (kbd "I") #'my/dap-hide-ui)
+      (define-key map (kbd "l") #'dap-ui-locals)
+      (define-key map (kbd "e") #'dap-ui-expressions)
+      (define-key map (kbd "w") #'dap-ui-expressions-add)
+      (define-key map (kbd "S") #'dap-ui-sessions)
+      (define-key map (kbd "k") #'dap-ui-breakpoints)
+      (define-key map (kbd "R") #'dap-ui-repl)
+      (define-key map (kbd "x") #'dap-eval)
+      (define-key map (kbd "X") #'dap-eval-thing-at-point)
+      (define-key map (kbd "t") #'dap-switch-thread)
+      (define-key map (kbd "f") #'dap-switch-stack-frame)
+      map)
+    "Keymap for DAP debugging commands.")
+  (global-set-key (kbd "C-x C-a") my/dap-map)
+  (with-eval-after-load 'evil
+    (evil-define-key '(normal motion) 'global (kbd "C-x C-a") my/dap-map)))
 
 ;;; Terminal (Ghostel — powered by libghostty-vt + Evil + Consult)
 (use-package ghostel
