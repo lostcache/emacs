@@ -29,3 +29,7 @@ url/
 eshell/
 network-security.data
 snippets/
+# dap-mode runtime artifacts
+.dap-breakpoints
+.extension/
+.cache/

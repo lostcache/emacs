@@ -21,6 +21,7 @@
 
 (require 'use-package)
 (setq use-package-always-ensure t)
+(add-to-list 'load-path (expand-file-name "lisp" user-emacs-directory))
 
 ;;; Theme & UI
 ;; Fallbacks in case init.el is loaded standalone without early-init.el
@@ -412,6 +413,7 @@ PATH is used for the tooltip and, when CLICKABLE, for mouse navigation."
     (kbd "<leader> ,")   #'consult-project-buffer
     (kbd "<leader> /")   #'consult-ripgrep
     (kbd "<leader> .")   #'find-file
+    (kbd "<leader> e")   #'minifiles-toggle
     (kbd "<leader> n")   #'evil-ex-nohighlight
     (kbd "<leader> f f") #'my/telescope-find-files
     (kbd "<leader> f r") #'consult-recent-file
@@ -451,8 +453,7 @@ PATH is used for the tooltip and, when CLICKABLE, for mouse navigation."
     "SPC ."   "browse dir/file"
     "SPC d"   "buffer diagnostics"
     "SPC D"   "project diagnostics"
-    "SPC e"   "ranger (Miller columns)"
-    "SPC E"   "deer (minimal ranger)"
+    "SPC e"   "file explorer (mini.files)"
     "SPC b"   "buffer"
     "SPC b b" "switch buffer"
     "SPC b p" "project buffer"
@@ -470,8 +471,6 @@ PATH is used for the tooltip and, when CLICKABLE, for mouse navigation."
     "SPC c R" "reconnect lsp"
     "SPC c s" "workspace symbols"
     "SPC f"   "file"
-    "SPC f d" "ranger"
-    "SPC f e" "deer (minimal ranger)"
     "SPC f f" "find files"
     "SPC f F" "find files in dir"
     "SPC f r" "recent files"
@@ -666,26 +665,8 @@ With prefix arg (C-u), prompts for the directory to search."
   :after (embark consult)
   :hook (embark-collect-mode . consult-preview-at-point-mode))
 
-;;; File Manager (Ranger — Miller columns, Dired-based)
-(use-package ranger
-  :after evil
-  :init
-  (setq ranger-override-dired 'ranger
-        ranger-parent-depth 1
-        ranger-width-parents 0.14
-        ranger-width-preview 0.55
-        ranger-preview-file t
-        ranger-listing-dir-first t
-        ranger-hide-cursor t)
-  (evil-define-key 'normal 'global
-    (kbd "-")            #'ranger
-    (kbd "<leader> e")   #'ranger
-    (kbd "<leader> E")   #'deer
-    (kbd "<leader> f d") #'ranger
-    (kbd "<leader> f e") #'deer)
-  :config
-  ;; Open Dired buffers as Ranger (parent/current/preview columns).
-  (ranger-override-dired-mode 1))
+;;; File Manager (mini.files clone — Miller columns, text-editing manipulation)
+(require 'minifiles)
 
 ;;; Completion (Orderless + Corfu + Cape + Yasnippet)
 (use-package orderless
