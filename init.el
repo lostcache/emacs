@@ -543,7 +543,10 @@ PATH is used for the tooltip and, when CLICKABLE, for mouse navigation."
   :after evil
   :init
   ;; Enable Vim-friendly Corfu navigation (C-n/C-p, C-j/C-k, TAB/S-TAB, smart RET, ESC exits)
-  (setq evil-collection-corfu-key-themes '(default tab-n-go magic-return))
+  (setq evil-collection-corfu-key-themes '(default tab-n-go magic-return)
+        ;; evil-collection's ghostel module overrides `evil-ghostel-escape'
+        ;; in its own hook; keep ESC sent to the terminal and use jk to leave.
+        evil-collection-evil-ghostel-escape 'terminal)
   :config
   (evil-collection-init))
 
@@ -2082,7 +2085,9 @@ clicks, so clicking the fringe toggles a breakpoint."
   :hook (ghostel-mode . evil-ghostel-mode)
   :custom
   (evil-ghostel-initial-state 'insert)
-  (evil-ghostel-escape 'auto))
+  ;; Always send <escape> to the terminal app; use "jk" (evil-escape) to
+  ;; leave insert state for Evil normal mode. `C-c C-r' toggles per buffer.
+  (evil-ghostel-escape 'terminal))
 
 (use-package consult-ghostel
   :after (ghostel consult)
