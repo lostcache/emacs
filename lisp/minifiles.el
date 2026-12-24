@@ -499,6 +499,7 @@ Returns (ICON . FACE).  Uses nerd-icons for files when available."
   (setq-local show-trailing-whitespace nil)
   (setq-local line-spacing nil)
   (setq-local hl-line-face 'minifiles-cursor-line)
+  (add-hook 'pre-command-hook #'minifiles--pre-command nil t)
   (add-hook 'post-command-hook #'minifiles--post-command nil t)
   (add-hook 'after-change-functions #'minifiles--after-change nil t)
   (when (fboundp 'evil-set-initial-state)
@@ -889,6 +890,12 @@ Returns (ICON . FACE).  Uses nerd-icons for files when available."
       (when (minifiles--explorer-active-p explorer)
         (minifiles--update-explorer-headers explorer)
         (minifiles--schedule-ui-update explorer)))))
+
+(defun minifiles--pre-command ()
+  "Keep point out of concealed text before any command, incl. operators."
+  (unless minifiles--inhibit-sync
+    (when (bound-and-true-p minifiles--buffer-hidden-format)
+      (minifiles--tweak-cursor))))
 
 (defun minifiles--post-command ()
   (unless minifiles--inhibit-sync
